@@ -277,8 +277,8 @@ brew install cmake ninja pkgconf icu4c@78 miniupnpc openssl@3 opus
 ### 2. 克隆源码与子模块
 
 ```bash
-git clone --recurse-submodules https://github.com/Dey410/SunshineEnhanced.git
-cd SunshineEnhanced
+git clone --recurse-submodules https://github.com/Dey410/SunshineEnhancedforMac.git
+cd SunshineEnhancedforMac
 ```
 
 ### 3. 配置与编译

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(SunshineEnhanced VERSION 0.0.0
         DESCRIPTION "Self-hosted game stream host for macOS"
-        HOMEPAGE_URL "https://github.com/Dey410/SunshineEnhanced")
+        HOMEPAGE_URL "https://github.com/Dey410/SunshineEnhancedforMac")
 
 if(NOT APPLE)
     message(FATAL_ERROR "Sunshine Enhanced for Mac only supports building on macOS.")

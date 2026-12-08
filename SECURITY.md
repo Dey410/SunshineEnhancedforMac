@@ -11,7 +11,7 @@ an already enforced security boundary.
 
 If you discover a way to escalate privileges, bypass authentication or
 authorization, or otherwise gain unauthorized access, submit a
-[private security report](https://github.com/Dey410/SunshineEnhanced/security/advisories/new).
+[private security report](https://github.com/Dey410/SunshineEnhancedforMac/security/advisories/new).
 Do not disclose the exploit in a public issue or pull request before it has been
 reviewed and coordinated with the maintainers. If you are unsure whether a
 finding is a hardening suggestion or an exploitable vulnerability, report it

@@ -6,8 +6,8 @@ set -euo pipefail
 # Default value for arguments
 num_processors=$(sysctl -n hw.ncpu)
 publisher_name="Dey410"
-publisher_website="https://github.com/Dey410/SunshineEnhanced"
-publisher_issue_url="https://github.com/Dey410/SunshineEnhanced/issues"
+publisher_website="https://github.com/Dey410/SunshineEnhancedforMac"
+publisher_issue_url="https://github.com/Dey410/SunshineEnhancedforMac/issues"
 step="all"
 build_docs="OFF"
 build_type="Release"
