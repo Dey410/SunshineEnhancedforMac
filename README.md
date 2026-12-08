@@ -9,21 +9,11 @@
 原生 SwiftUI 控制台 · 同步 VideoToolbox 硬件编码 · 智能虚拟显示器 · 动态显隐虚拟音频 · USB 有线直连 iPad
 
 [![macOS](https://img.shields.io/badge/macOS-15%2B%20%28Apple%20Silicon%20%2F%20Intel%29-000000?logo=apple&logoColor=white)](#系统要求与权限)
-[![UI](https://img.shields.io/badge/UI-SwiftUI%20%28简体中文%20%2F%20EN%29-0A84FF?logo=swift&logoColor=white)](#界面一览)
+[![UI](https://img.shields.io/badge/UI-SwiftUI%20%28简体中文%20%2F%20EN%29-0A84FF?logo=swift&logoColor=white)](#应用截图)
 [![Codec](https://img.shields.io/badge/VideoToolbox-H.264%20%2F%20HEVC%20HDR%20%2F%20AV1-30D158)](#原生同步-videotoolbox-硬件编码)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 
-[✨ 界面一览](#界面一览) · [🚀 核心特性](#核心特性) · [🧩 系统架构](#系统架构) · [📋 系统要求](#系统要求与权限) · [🛠️ 构建与安装](#从源码构建与安装) · [📚 文档](#相关文档) · [🙏 致谢](#致谢与上游项目)
-
-<br />
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/main-home-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/main-home-light.png" />
-  <img src="docs/images/readme/main-home-light.png" alt="Sunshine Enhanced for Mac 主窗口 — 实时 USB 120fps HEVC 串流与遥测监控" width="920" />
-</picture>
-
-<sub>主窗口实时串流视图：支持随 GitHub 深色 / 浅色模式自动切换预览，实时呈现屏幕排列、USB 有线 120 fps HEVC 遥测曲线与动态码率调节。</sub>
+[🖼️ 应用截图](#应用截图) · [🚀 核心特性](#核心特性) · [🧩 系统架构](#系统架构) · [📋 系统要求](#系统要求与权限) · [🛠️ 构建与安装](#从源码构建与安装) · [📚 文档](#相关文档) · [🙏 致谢](#致谢与上游项目)
 
 </div>
 
@@ -44,103 +34,101 @@
 
 ---
 
-## 界面一览
+## 🖼️ 应用截图
 
-> 以下配图均由当前版本原生 SwiftUI 界面直接渲染，**自动适配浅色与深色外观**。
-
-### 菜单栏随手控 & `⌘K` 全局命令面板
+> 以下全部截图均由当前版本原生 SwiftUI 界面直接渲染，**自动随 GitHub 浅色 / 深色主题切换**，点击任意图片可查看高清大图。
 
 <table>
   <tr>
-    <td align="center" width="44%" valign="top">
+    <td align="center" width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/menubar-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/menubar-light.png" />
-        <img src="docs/images/readme/menubar-light.png" alt="菜单栏控制面板" width="320" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/01-home-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/01-home-light.png" />
+        <img src="docs/images/readme/01-home-light.png" alt="原生主窗口 · 实时串流与遥测" />
       </picture>
       <br />
-      <strong>菜单栏常驻控制面板</strong><br />
-      <sub>不用打开主窗口即可实时调节目标码率、UI 缩放、FEC 丢包保护、一键复制局域网 IP 或输入 4 位 PIN 配对设备。</sub>
+      原生主窗口 · 实时串流与遥测
     </td>
-    <td align="center" width="56%" valign="top">
+    <td align="center" width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/command-palette-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/command-palette-light.png" />
-        <img src="docs/images/readme/command-palette-light.png" alt="Command+K 全局命令面板" width="480" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/02-apps-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/02-apps-light.png" />
+        <img src="docs/images/readme/02-apps-light.png" alt="原生主窗口 · 屏幕排列与应用库" />
       </picture>
       <br />
-      <strong><code>⌘K</code> 全局命令面板</strong><br />
-      <sub>Spotlight 风格键盘直达任意页面、系统设置项、已配对设备与配对/诊断快捷操作，效率拉满。</sub>
+      原生主窗口 · 屏幕排列与应用库
     </td>
   </tr>
-</table>
-
-### 桌面屏幕排列与串流应用库
-
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/main-apps-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/main-apps-light.png" />
-    <img src="docs/images/readme/main-apps-light.png" alt="应用与虚拟显示器屏幕排列视图" width="880" />
-  </picture>
-</div>
-
-- 上半区提供**交互式虚拟显示器排列预览**，可按连接路径（USB 有线 / 家庭 Wi-Fi / 远程网络）实时预览扩展与替换行为，并为每个客户端记住独立的边缘方位（左 / 右 / 上 / 下）。
-- 下半区原生管理 `apps.json` 应用库：支持一键**扫描 `/Applications` 导入 Mac 应用**、筛选搜索、拖拽排序、自定义启动前后命令（`prep-cmd`）以及单个入口的布局策略。
-
-### 多设备独立权限与显示锁定
-
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/main-devices-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/main-devices-light.png" />
-    <img src="docs/images/readme/main-devices-light.png" alt="已配对设备与细粒度权限管理" width="880" />
-  </picture>
-</div>
-
-- 支持 **4 位 PIN 码**与 **3 分钟一次性配对码（OTP）**两种配对方式，按设备记录连接历史与配对时间。
-- 可为每台设备独立配置 **UI 缩放倍率**、**布局锁定**（跟随入口 / 强制扩展 / 强制替换主屏）、**HDR 请求转为 10-bit SDR**（避免非 HDR 屏幕发灰），以及触控与 Apple Pencil、键鼠、手柄、剪贴板同步和远程休眠等细粒度权限。
-
-### 一键体检诊断与串流测试工具箱
-
-<table>
   <tr>
-    <td align="center" width="50%" valign="top">
+    <td align="center" width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/main-diagnostics-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/main-diagnostics-light.png" />
-        <img src="docs/images/readme/main-diagnostics-light.png" alt="诊断与网络体检页面" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/03-devices-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/03-devices-light.png" />
+        <img src="docs/images/readme/03-devices-light.png" alt="原生主窗口 · 设备与权限管理" />
       </picture>
       <br />
-      <strong>诊断与网络体检</strong><br />
-      <sub>自动扫描日志排查编码/虚拟屏/音频异常，集中展示局域网/公网地址、端口转发清单、权限与驱动状态，支持一键导出 ZIP 诊断包。</sub>
+      原生主窗口 · 设备与权限管理
     </td>
-    <td align="center" width="50%" valign="top">
+    <td align="center" width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/main-toolbox-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/main-toolbox-light.png" />
-        <img src="docs/images/readme/main-toolbox-light.png" alt="原生串流测试工具箱" />
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/04-diagnostics-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/04-diagnostics-light.png" />
+        <img src="docs/images/readme/04-diagnostics-light.png" alt="原生主窗口 · 诊断与网络体检" />
       </picture>
       <br />
-      <strong>原生串流测试工具箱</strong><br />
-      <sub>内置可拖至扩展屏独立显示的<strong>毫秒级延迟时钟</strong>、<strong>触控与 Apple Pencil 压感倾角画板</strong>、<strong>帧率与音画同步测试</strong>及<strong>虚拟麦克风电平自检</strong>。</sub>
+      原生主窗口 · 诊断与网络体检
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/05-toolbox-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/05-toolbox-light.png" />
+        <img src="docs/images/readme/05-toolbox-light.png" alt="原生测试工具箱 · 延迟时钟 / 压感画板 / 帧同步" />
+      </picture>
+      <br />
+      原生测试工具箱 · 延迟时钟 / 压感画板 / 帧同步
+    </td>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/06-logs-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/06-logs-light.png" />
+        <img src="docs/images/readme/06-logs-light.png" alt="原生主窗口 · 实时日志与诊断包导出" />
+      </picture>
+      <br />
+      原生主窗口 · 实时日志与诊断包导出
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/07-quick-controls-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/07-quick-controls-light.png" />
+        <img src="docs/images/readme/07-quick-controls-light.png" alt="快捷控制 · 菜单栏面板与 ⌘K 命令面板" />
+      </picture>
+      <br />
+      快捷控制 · 菜单栏面板与 ⌘K 命令面板
+    </td>
+    <td align="center" width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/08-settings-pairing-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/08-settings-pairing-light.png" />
+        <img src="docs/images/readme/08-settings-pairing-light.png" alt="系统设置与配对 · 显示编码 & 设备配对" />
+      </picture>
+      <br />
+      系统设置与配对 · 显示编码 &amp; 设备配对
     </td>
   </tr>
 </table>
-
-### 原生 macOS 系统设置
-
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/settings-display-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/settings-display-light.png" />
-    <img src="docs/images/readme/settings-display-light.png" alt="显示、虚拟显示器与 VideoToolbox 硬件编码设置" width="580" />
-  </picture>
-</div>
 
 ---
 
 ## 核心特性
+
+### 全原生 macOS 控制台与效率体验
+- **零 Web UI，纯原生 SwiftUI**：由 `Sunshine Enhanced for Mac.app` 托管后台服务，支持简体中文与英文双语、深浅色外观与开机自启动（Open at Login）。
+- **实时遥测与随手调参**：主页与菜单栏面板均支持实时查看帧率 / 码率 / 主机编码延迟曲线，拖动滑块即可在串流中动态调整目标码率、UI 缩放与 FEC 丢包保护。
+- **内置诊断与测试工具箱**：一键体检系统权限、虚拟声卡与日志异常，内置可拖到扩展屏独立显示的毫秒级延迟时钟、触控与 Apple Pencil 压感倾角画板、帧率流畅度与音画同步工具，以及 `⌘K` 全局命令面板与一键导出脱敏 ZIP 诊断包。
 
 ### 智能虚拟显示器与三种布局模式
 
