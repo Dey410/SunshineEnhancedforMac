@@ -6,11 +6,12 @@
 
 **把你的 Mac 变成零妥协的原生低延迟游戏与桌面串流主机**
 
-原生 SwiftUI 控制台 · 同步 VideoToolbox 硬件编码 · 智能虚拟显示器 · 动态显隐虚拟音频 · USB 有线直连 iPad
+触控与 Apple Pencil 增强 · 智能虚拟显示器 · 动态显隐虚拟音频 · USB 有线直连 iPad · 原生 SwiftUI 控制台
 
 [![macOS](https://img.shields.io/badge/macOS-15%2B%20%28Apple%20Silicon%20%2F%20Intel%29-000000?logo=apple&logoColor=white)](#系统要求与权限)
+[![Touch](https://img.shields.io/badge/Touch-智能手势%20%2F%20Apple%20Pencil%20%2F%20原生HID-FF9F0A)](#1-触控增强)
 [![UI](https://img.shields.io/badge/UI-SwiftUI%20%28简体中文%20%2F%20EN%29-0A84FF?logo=swift&logoColor=white)](#应用截图)
-[![Codec](https://img.shields.io/badge/VideoToolbox-H.264%20%2F%20HEVC%20HDR%20%2F%20AV1-30D158)](#原生同步-videotoolbox-硬件编码)
+[![Codec](https://img.shields.io/badge/VideoToolbox-H.264%20%2F%20HEVC%20HDR%20%2F%20AV1-30D158)](#5-其他核心特性)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 
 [🖼️ 应用截图](#应用截图) · [🚀 核心特性](#核心特性) · [🧩 系统架构](#系统架构) · [📋 系统要求](#系统要求与权限) · [🛠️ 构建与安装](#从源码构建与安装) · [📚 文档](#相关文档) · [🙏 致谢](#致谢与上游项目)
@@ -21,14 +22,14 @@
 
 **Sunshine Enhanced for Mac**（`io.github.Dey410.sunshine-enhanced`）是一款专为 **macOS** 深度重塑的低延迟串流服务端，兼容 [Moonlight](https://moonlight-stream.org/) 与 **VoidLink** 客户端。
 
-与跨平台串流服务端不同，本项目彻底移除了传统浏览器 Web UI 与非 macOS 历史包袱，改由**全原生 SwiftUI 应用与菜单栏控制中心**直接托管后台 C++ 串流引擎，并围绕 Mac + iPad 的高频使用场景，打造了**原生同步 VideoToolbox 编码**、**自动判断连接路径的虚拟显示器布局**、**按需动态显隐的虚拟扬声器与麦克风**以及**免 Wi-Fi 干扰的 USB 有线直连**。
+围绕 **Mac + iPad** 的高频使用场景，本项目彻底移除了传统浏览器 Web UI 与非 macOS 历史包袱，重点打造了**贴合 macOS 交互直觉的触控与 Apple Pencil 增强**、**自动识别连接路径的智能虚拟显示器**、**按需动态显隐的虚拟扬声器与麦克风**、**免 Wi-Fi 干扰的 USB 有线直连**，以及**全原生 SwiftUI 控制台与同步 VideoToolbox 低延迟编码**。
 
 <details>
 <summary><strong>English Overview</strong></summary>
 
 <br />
 
-**Sunshine Enhanced for Mac** (`io.github.Dey410.sunshine-enhanced`) is a native macOS game and desktop streaming host built for Moonlight and VoidLink clients. It replaces the legacy browser Web UI with a native SwiftUI app & menu bar control panel (Simplified Chinese & English), introduces a synchronous native VideoToolbox hardware encoder (`H.264` / `HEVC 10-bit HDR` / `AV1`), smart virtual displays with automatic Extend/Replace layout, on-demand BlackHole-based virtual audio drivers, and wired USB streaming to iPad over `usbmuxd`. Licensed under `GPL-3.0-only`.
+**Sunshine Enhanced for Mac** (`io.github.Dey410.sunshine-enhanced`) is a native macOS game and desktop streaming host built for Moonlight and VoidLink clients. Focused on the Mac + iPad workflow, it features deep touch & Apple Pencil enhancements (context-aware gesture recognition, visual touch feedback overlay, UTF-8/Chinese text input, and optional macOS 27+ virtual HID direct touch), smart virtual displays with automatic Extend/Replace layout, on-demand BlackHole-based virtual audio drivers, wired USB streaming over `usbmuxd`, a synchronous native VideoToolbox encoder (`H.264` / `HEVC 10-bit HDR` / `AV1`), and a full native SwiftUI control center (Simplified Chinese & English). Licensed under `GPL-3.0-only`.
 
 </details>
 
@@ -125,14 +126,27 @@
 
 ## 核心特性
 
-### 全原生 macOS 控制台与效率体验
-- **零 Web UI，纯原生 SwiftUI**：由 `Sunshine Enhanced for Mac.app` 托管后台服务，支持简体中文与英文双语、深浅色外观与开机自启动（Open at Login）。
-- **实时遥测与随手调参**：主页与菜单栏面板均支持实时查看帧率 / 码率 / 主机编码延迟曲线，拖动滑块即可在串流中动态调整目标码率、UI 缩放与 FEC 丢包保护。
-- **内置诊断与测试工具箱**：一键体检系统权限、虚拟声卡与日志异常，内置可拖到扩展屏独立显示的毫秒级延迟时钟、触控与 Apple Pencil 压感倾角画板、帧率流畅度与音画同步工具，以及 `⌘K` 全局命令面板与一键导出脱敏 ZIP 诊断包。
+### 1. 触控增强
 
-### 智能虚拟显示器与三种布局模式
+让 iPad 等触屏设备操控 macOS 真正顺手，而不再是生硬的“手指当鼠标”：
 
-串流时按客户端需求动态创建虚拟显示器，支持**任意 HiDPI 缩放比例**（让高分辨率 iPad 显示清晰的 macOS 字体与控件），并在串流结束或暂停超时后安全恢复物理屏幕布局：
+- **上下文感知的智能触控手势引擎**（[`touch_gesture.h`](src/platform/macos/touch_gesture.h)）：
+  - **单指语义识别**：自动识别落点下的 macOS 控件 —— 在内容区单指自然滚动（支持惯性动量 `Momentum`）；在文本与列表区纵向滚动、横向直接划选文字或拖拽条目；在窗口标题栏、滑块、滚动条与 Dock 上直接按住拖动。
+  - **原生级多指系统手势**：支持双指捏合缩放（`Magnify`）、双指旋转（`Rotate`）、双指滚动与右键，以及多指滑动切换桌面空间（Spaces / 全屏应用）、上划打开调度中心（Mission Control）与下划 App Exposé。
+- **屏幕可视化触控反馈浮层**（[`touch_feedback.h`](src/platform/macos/touch_feedback.h)）：
+  - 在串流画面中实时绘制无遮挡触控提示：轻点闪烁半透明圆环、长按蓄力变强调色提示进入拖拽状态、继续长按切换方框提示松手弹出右键菜单，手感直观不盲操。
+- **Apple Pencil 与数位笔全通道支持**：
+  - 独立通道完整透传 **压感（Pressure）、倾角（Tilt）、悬停与侧键**，无论是否启用虚拟触摸屏均可作为专业数位板使用；配合应用内置的「触控与 Apple Pencil 画板」可实时校验坐标、压感与倾角。
+- **iPad 屏幕键盘中文输入与快捷键适配**（[`text_input_policy.h`](src/platform/macos/text_input_policy.h)）：
+  - 完整支持 iPad 软键盘直接输入中文、Emoji 等 UTF-8 文本（按 UTF-16 安全分片且不截断代理对），并适配 iPad 键盘快捷键。
+- **macOS 27+ 原生虚拟 HID 多点触控**（[`docs/macos_touch.md`](docs/macos_touch.md)）：
+  - 通过独立签名的虚拟 HID 助手（`SunshineEnhancedTouch.app`）为每块串流屏幕注册真实系统级触摸屏，手指点击、拖拽、缩放直通系统；未签名或低版本 macOS 自动无缝回退至上述智能手势引擎。
+
+---
+
+### 2. 智能虚拟显示器与三种布局模式
+
+串流时按客户端需求动态创建虚拟显示器，支持**任意 HiDPI 缩放比例**（让高分辨率 iPad 显示清晰的 macOS 字体与控件，也更便于手指点按），并在串流结束或暂停超时后安全恢复物理屏幕布局：
 
 <table>
   <tr>
@@ -157,7 +171,28 @@
   </tr>
 </table>
 
-### 原生同步 VideoToolbox 硬件编码
+---
+
+### 3. 动态显隐虚拟扬声器与麦克风
+
+内置基于 [BlackHole](https://github.com/ExistentialAudio/BlackHole) 构建的两个 Core Audio HAL 驱动，通过构建期补丁（[`third-party/patches/blackhole-dynamic-visibility.patch`](third-party/patches/blackhole-dynamic-visibility.patch)）解决传统虚拟声卡常驻污染系统菜单的痛点：
+
+- **虚拟扬声器**：`iPad (Sunshine Enhanced)`（`SunshineEnhancedSpeaker.driver`）—— 串流时自动现身并将声音路由至客户端。
+- **虚拟麦克风**：`iPad Microphone (Sunshine Enhanced)`（`SunshineEnhancedMicrophone.driver`）—— 将客户端麦克风实时回传给 Mac，用于语音会议、录音或游戏开麦。
+- **动态显隐与自动释放**：未串流时保持隐藏不打扰系统音量列表；客户端异常断开或服务退出时自动释放设备，不留“幽灵声卡”。
+
+---
+
+### 4. USB 有线直连 iPad（VoidLink）
+
+- 通过 macOS `usbmuxd` 直接建立 USB 有线串流通道，绕开 Wi-Fi 信道拥堵、干扰与抖动，充分释放 120 Hz 高码率潜能，将 iPad 变为真正的低延迟有线扩展屏或便携触控终端。
+- 详细配置与排障说明见 [USB 有线串流指南](docs/usb_stream_tunnel.md)。
+
+---
+
+### 5. 其他核心特性
+
+#### 原生同步 VideoToolbox 硬件编码
 
 针对 macOS 平台自研同步编码管线（[`src/platform/macos/vt_encoder.mm`](src/platform/macos/vt_encoder.mm)），直接将 ScreenCaptureKit 采集的 `CVPixelBuffer` 提交给 `VTCompressionSession` 并同步等待出包：
 
@@ -169,18 +204,11 @@
 | **串流中动态调码率** | 通常需要重启会话或响应滞后 | 主窗口与菜单栏滑块拖动即时生效 |
 | **编码格式支持** | H.264 / HEVC | **H.264 / HEVC（含 10-bit HDR）/ AV1** |
 
-### 动态显隐虚拟扬声器与麦克风
+#### 全原生 macOS SwiftUI 控制台与测试工具箱
 
-内置基于 [BlackHole](https://github.com/ExistentialAudio/BlackHole) 构建的两个 Core Audio HAL 驱动，通过构建期补丁（[`third-party/patches/blackhole-dynamic-visibility.patch`](third-party/patches/blackhole-dynamic-visibility.patch)）解决传统虚拟声卡常驻污染系统菜单的痛点：
-
-- **虚拟扬声器**：`iPad (Sunshine Enhanced)`（`SunshineEnhancedSpeaker.driver`）—— 串流时自动现身并将声音路由至客户端。
-- **虚拟麦克风**：`iPad Microphone (Sunshine Enhanced)`（`SunshineEnhancedMicrophone.driver`）—— 将客户端麦克风实时回传给 Mac，用于语音会议、录音或游戏开麦。
-- **动态显隐与自动释放**：未串流时保持隐藏；客户端异常断开或服务退出时自动释放设备，不留“幽灵声卡”。
-
-### USB 有线直连 iPad 与触控增强
-
-- **USB 有线直连（VoidLink）**：基于 macOS `usbmuxd` 直连传输视频、音频与输入，摆脱 Wi-Fi 信道干扰与抖动，充分释放 120 Hz 高码率潜能。详见 [USB 有线串流指南](docs/usb_stream_tunnel.md)。
-- **触控与 Apple Pencil**：默认支持 iPad 触控手势与快捷键模拟；在 **macOS 27+** 上还可配合自签名虚拟 HID 助手 `SunshineEnhancedTouch.app` 启用原生多点触控与压感倾角输入，详见 [macOS 原生触控指南](docs/macos_touch.md)。
+- **告别 Web UI**：由 `Sunshine Enhanced for Mac.app` 托管后台服务，支持简体中文 / 英文双语、深浅色外观与开机自启动（Open at Login）。
+- **实时遥测与随手调参**：主窗口与菜单栏面板均支持实时查看帧率 / 码率 / 主机编码延迟曲线，拖动滑块即可在串流中动态调整目标码率、UI 缩放与 FEC 丢包保护。
+- **一键诊断与独立测试工具箱**：内置日志规则扫描、权限/驱动/端口体检、脱敏 ZIP 诊断包导出、`⌘K` 全局命令面板，以及可拖至扩展屏独立运行的延迟时钟、触控压感画板、帧同步和麦克风电平自检工具。
 
 ---
 
