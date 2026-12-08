@@ -976,13 +976,13 @@
         }
       }
     },
-    "Based on Sunshine and Apollo. Not affiliated with Moonlight macOS Enhanced.": {
+    "Based on Sunshine and Apollo.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "基于 Sunshine 和 Apollo。与 Moonlight macOS Enhanced 无关。"
+            "value": "基于 Sunshine 和 Apollo。"
           }
         }
       }

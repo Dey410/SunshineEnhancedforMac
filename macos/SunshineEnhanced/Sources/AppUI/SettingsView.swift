@@ -219,7 +219,7 @@ struct GeneralSettings: View {
               .font(.callout)
               .foregroundStyle(.secondary)
               .textSelection(.enabled)
-            Text("Based on Sunshine and Apollo. Not affiliated with Moonlight macOS Enhanced.")
+            Text("Based on Sunshine and Apollo.")
               .font(.caption)
               .foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)

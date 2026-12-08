@@ -108,25 +108,25 @@ configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
     add_dependencies(sunshine sunshine_enhanced_virtual_microphone)
 
     # The native app (see NATIVE_APP_EXECUTABLE_NAME). SwiftPM runs on every build and leaves the
-    # binary alone when nothing changed; listing the binary and strings as link dependencies of the
-    # service makes the steps below copy and sign them again only after they change.
+    # binary alone when nothing changed; listing the binary and strings stamp as link dependencies of
+    # the service makes the steps below copy and sign them again only after they change.
+    # Use a stamp file outside NATIVE_APP_STRINGS_DIR instead of enumerating per-language .strings
+    # outputs: Xcode 16's xcstringstool omits en.lproj/Localizable.strings when "en" is only the
+    # sourceLanguage with no explicit overrides, whereas newer Xcode versions emit it.
     find_program(SWIFT_EXECUTABLE swift REQUIRED)
     find_program(XCRUN_EXECUTABLE xcrun REQUIRED)
-    set(_native_app_strings "")
-    foreach(_language IN LISTS NATIVE_APP_LANGUAGES)
-        list(APPEND _native_app_strings
-                "${NATIVE_APP_STRINGS_DIR}/${_language}.lproj/Localizable.strings"
-                "${NATIVE_APP_STRINGS_DIR}/${_language}.lproj/InfoPlist.strings")
-    endforeach()
-    add_custom_command(OUTPUT ${_native_app_strings}
+    set(_native_app_strings_stamp "${CMAKE_BINARY_DIR}/native_app_strings.stamp")
+    add_custom_command(OUTPUT "${_native_app_strings_stamp}"
             COMMENT "Compiling the native app's strings"
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${NATIVE_APP_STRINGS_DIR}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${NATIVE_APP_STRINGS_DIR}"
             COMMAND "${XCRUN_EXECUTABLE}" xcstringstool compile
                     "${NATIVE_APP_PACKAGE_DIR}/Resources/Localizable.xcstrings"
                     --output-directory "${NATIVE_APP_STRINGS_DIR}" --serialization-format binary
             COMMAND "${XCRUN_EXECUTABLE}" xcstringstool compile
                     "${NATIVE_APP_PACKAGE_DIR}/Resources/InfoPlist.xcstrings"
                     --output-directory "${NATIVE_APP_STRINGS_DIR}" --serialization-format binary
+            COMMAND "${CMAKE_COMMAND}" -E touch "${_native_app_strings_stamp}"
             DEPENDS "${NATIVE_APP_PACKAGE_DIR}/Resources/Localizable.xcstrings"
                     "${NATIVE_APP_PACKAGE_DIR}/Resources/InfoPlist.xcstrings"
             VERBATIM)
@@ -143,11 +143,11 @@ configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
                     "sdk=$(xcrun --sdk macosx --show-sdk-version); cur=$(vtool -show-build \"$1\" | awk '/^[[:space:]]*sdk /{print $2; exit}'); minos=$(vtool -show-build \"$1\" | awk '/^[[:space:]]*minos /{print $2; exit}'); if [ -n \"$sdk\" ] && [ -n \"$minos\" ] && [ \"$cur\" != \"$sdk\" ]; then vtool -set-build-version macos \"$minos\" \"$sdk\" -replace -output \"$1.sdk\" \"$1\" && mv \"$1.sdk\" \"$1\"; fi"
                     _ "${NATIVE_APP_BINARY}"
             BYPRODUCTS "${NATIVE_APP_BINARY}"
-            DEPENDS ${_native_app_strings}
+            DEPENDS "${_native_app_strings_stamp}"
             USES_TERMINAL
             VERBATIM)
     add_dependencies(sunshine sunshine_enhanced_native_app)
-    set_property(TARGET sunshine APPEND PROPERTY LINK_DEPENDS "${NATIVE_APP_BINARY}" ${_native_app_strings})
+    set_property(TARGET sunshine APPEND PROPERTY LINK_DEPENDS "${NATIVE_APP_BINARY}" "${_native_app_strings_stamp}")
 
     set(_touch_helper_sign_identity "-")
     if(APPLE_CODESIGN_IDENTITY)

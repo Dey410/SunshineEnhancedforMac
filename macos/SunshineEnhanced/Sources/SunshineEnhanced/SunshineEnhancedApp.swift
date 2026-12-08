@@ -25,7 +25,7 @@ struct SunshineEnhancedApp: App {
       CommandGroup(replacing: .appInfo) {
         Button("About Sunshine Enhanced for Mac") {
           let credits = NSAttributedString(
-            string: String(localized: "Based on Sunshine and Apollo. Not affiliated with Moonlight macOS Enhanced."),
+            string: String(localized: "Based on Sunshine and Apollo."),
             attributes: [
               .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
               .foregroundColor: NSColor.secondaryLabelColor,
