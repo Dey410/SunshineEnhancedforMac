@@ -1,0 +1,43 @@
+# load common and macOS dependencies
+
+# Resolve OpenSSL before subprojects run their own find_package(OpenSSL) calls.
+# This ensures a user-provided OPENSSL_ROOT_DIR is honored consistently.
+find_package(OpenSSL REQUIRED)
+
+# boost, this should be before Simple-Web-Server as it also depends on boost
+include(dependencies/Boost_Sunshine)
+
+# submodules
+# moonlight common library
+set(ENET_NO_INSTALL ON CACHE BOOL "Don't install any libraries built for enet")
+add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/enet")
+
+# web server
+add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/Simple-Web-Server")
+
+# libdisplaydevice
+add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/libdisplaydevice")
+
+# common dependencies
+include("${CMAKE_MODULE_PATH}/dependencies/nlohmann_json.cmake")
+find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
+pkg_check_modules(CURL REQUIRED libcurl)
+
+# SQLite3 (session history persistence)
+pkg_check_modules(SQLITE3 REQUIRED sqlite3)
+
+# miniupnp
+pkg_check_modules(MINIUPNP miniupnpc REQUIRED)
+include_directories(SYSTEM ${MINIUPNP_INCLUDE_DIRS})
+
+# ffmpeg pre-compiled binaries
+include("${CMAKE_MODULE_PATH}/dependencies/ffmpeg.cmake")
+
+# Opus
+set(OPUS_USE_STATIC ON CACHE BOOL "Static linking for libopus")
+include("${CMAKE_MODULE_PATH}/dependencies/FindOpus.cmake")
+
+# macOS dependencies
+include("${CMAKE_MODULE_PATH}/dependencies/unix.cmake")
+include("${CMAKE_MODULE_PATH}/dependencies/macos.cmake")

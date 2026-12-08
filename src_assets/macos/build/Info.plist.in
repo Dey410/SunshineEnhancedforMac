@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>@PROJECT_FQDN@</string>
+  <key>CFBundleName</key>
+  <string>Sunshine Enhanced for Mac</string>
+  <key>CFBundleDisplayName</key>
+  <string>Sunshine Enhanced for Mac</string>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
+  <key>CFBundleExecutable</key>
+  <string>@NATIVE_APP_EXECUTABLE_NAME@</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+  </array>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@PROJECT_VERSION_NUMERIC@</string>
+  <key>CFBundleVersion</key>
+  <string>@PROJECT_VERSION_NUMERIC@</string>
+  <key>CFBundleIconFile</key>
+  <string>sunshine-enhanced.icns</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Sunshine Enhanced for Mac requires access to your microphone to stream audio.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Sunshine Enhanced for Mac requires access to system audio to capture and stream audio output.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Sunshine Enhanced for Mac requires access to screen recording to capture and stream your screen content.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Sunshine Enhanced for Mac advertises itself on your local network via Bonjour so Moonlight clients can discover this host.</string>
+  <key>NSBonjourServices</key>
+	<array>
+		<string>_nvstream._tcp</string>
+	</array>
+</dict>
+</plist>

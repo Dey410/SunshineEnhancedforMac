@@ -1,0 +1,50 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "macos: configure (dev)",
+      "type": "shell",
+      "command": "cmake -B cmake-build-dev.noindex -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DICU_ROOT=\"$(brew --prefix icu4c@78)\" -DOPENSSL_ROOT_DIR=\"$(brew --prefix openssl@3)\" -DOpus_ROOT_DIR=\"$(brew --prefix opus)\" -DAPPLE_CODESIGN_IDENTITY=\"Sunshine Enhanced Local Dev\"",
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "macos: build sunshine",
+      "type": "shell",
+      "command": "cmake --build cmake-build-dev.noindex --target sunshine",
+      "problemMatcher": [],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "macos: dev install",
+      "type": "shell",
+      "command": "scripts/macos_dev_install.sh",
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "macos: swift test",
+      "type": "shell",
+      "command": "swift test --package-path macos/SunshineEnhanced",
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "macos: ctest",
+      "type": "shell",
+      "command": "ctest --test-dir cmake-build-dev.noindex --output-on-failure",
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "cpp: clang-format update",
+      "type": "shell",
+      "command": "python3 scripts/update_clang_format.py",
+      "problemMatcher": [],
+      "group": "build"
+    }
+  ]
+}

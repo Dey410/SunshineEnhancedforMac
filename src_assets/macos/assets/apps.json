@@ -1,0 +1,25 @@
+{
+  "env": {
+    "PATH": "$(PATH):$(HOME)/.local/bin"
+  },
+  "apps": [
+    {
+      "name": "Desktop",
+      "image-path": "desktop-auto.png",
+      "virtual-display-layout": "automatic",
+      "allow-client-commands": false
+    },
+    {
+      "name": "Desktop · Extend",
+      "image-path": "desktop-extend.png",
+      "virtual-display-layout": "extended",
+      "allow-client-commands": false
+    },
+    {
+      "name": "Desktop · Replace",
+      "image-path": "desktop-replace.png",
+      "virtual-display-layout": "exclusive",
+      "allow-client-commands": false
+    }
+  ]
+}

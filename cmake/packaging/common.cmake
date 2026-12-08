@@ -1,0 +1,41 @@
+# common packaging
+
+# common cpack options
+# Branding: show Sunshine Enhanced by Dey410 in installer UI
+set(CPACK_PACKAGE_NAME "Sunshine Enhanced")
+set(CPACK_PACKAGE_VENDOR "Dey410")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION_NUMERIC})
+set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
+set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
+set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
+set(CPACK_PACKAGE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cpack_artifacts)
+set(CPACK_PACKAGE_CONTACT "https://github.com/Dey410/SunshineEnhanced/issues")
+set(CPACK_PACKAGE_DESCRIPTION ${CMAKE_PROJECT_DESCRIPTION})
+set(CPACK_PACKAGE_HOMEPAGE_URL ${CMAKE_PROJECT_HOMEPAGE_URL})
+set(CPACK_RESOURCE_FILE_LICENSE ${PROJECT_SOURCE_DIR}/LICENSE)
+set(CPACK_PACKAGE_ICON ${PROJECT_SOURCE_DIR}/src_assets/macos/build/sunshine-enhanced.icns)
+# Ensure the generated installer filename uses the branded name
+set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}")
+set(CPACK_STRIP_FILES YES)
+
+# install common assets
+install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/"
+        DESTINATION "${SUNSHINE_ASSETS_DIR}"
+        COMPONENT assets)
+
+# copy assets to build directory, for running without install
+file(GLOB_RECURSE ALL_ASSETS
+        RELATIVE "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/" "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/*")
+foreach(asset ${ALL_ASSETS})
+    # Keep subdirectories such as remote-session/, where the host looks for them.
+    get_filename_component(asset_dir "${asset}" DIRECTORY)
+    file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/${asset}"
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets/${asset_dir}")
+endforeach()
+
+# macOS packaging (guarded so isolated common-asset packaging tests can include this file standalone)
+if(APPLE)
+    include(${CMAKE_MODULE_PATH}/packaging/macos.cmake)
+endif()
+
+include(CPack)

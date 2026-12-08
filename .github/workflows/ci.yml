@@ -1,0 +1,55 @@
+---
+name: CI
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Version to build, for example 2.2.0. Empty uses the tag or CI validation version.
+        required: false
+        default: ''
+        type: string
+  push:
+    branches:
+      - '**'
+    tags:
+      - '*'
+  pull_request:
+    branches:
+      - main
+      - master
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  version-contracts:
+    name: Version contracts
+    permissions:
+      contents: read
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Test version and channel contracts
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_macos_ci_version.py
+          cmake -DSOURCE_ROOT="$GITHUB_WORKSPACE" -P scripts/tests/test_build_channel.cmake
+
+  build-macos:
+    name: macOS
+    needs:
+      - version-contracts
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-macos.yml
+    with:
+      publish_release: 'false'
+      release_commit: ${{ github.sha }}
+      release_version: ${{ inputs.release_version || (github.ref_type == 'tag' && github.ref_name) || '2.0.0-pr-validation' }}
+      release_channel: 'legacy'

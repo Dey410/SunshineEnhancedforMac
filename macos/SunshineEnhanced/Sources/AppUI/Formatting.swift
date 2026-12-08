@@ -1,0 +1,139 @@
+import Foundation
+
+/// How the app writes times, durations and stream details.
+public enum Formatting {
+  /// A stream's length, such as 「42 分钟」 or 「2 小时 4 分钟」.
+  public static func duration(_ seconds: Double) -> String {
+    let minutes = Int((max(seconds, 0) / 60).rounded(.down))
+    if minutes < 1 {
+      return String(localized: "Less than a minute")
+    }
+    let hours = minutes / 60
+    let rest = minutes % 60
+    if hours == 0 {
+      return String(localized: "\(minutes) min")
+    }
+    if rest == 0 {
+      return String(localized: "\(hours) hr")
+    }
+    return String(localized: "\(hours) hr \(rest) min")
+  }
+
+  /// When something happened, such as 「今天 10:42」, 「昨天 21:30」 or 「12月2日 14:05」.
+  /// - Parameters:
+  ///   - date: The moment.
+  ///   - now: The current time.
+  ///   - calendar: The calendar that decides what today is.
+  ///   - locale: The language to write it in.
+  public static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current,
+                          locale: Locale = AppLanguage.locale) -> String {
+    let time = format(date, template: "jmm", calendar: calendar, locale: locale)
+    if calendar.isDate(date, inSameDayAs: now) {
+      return String(localized: "Today \(time)")
+    }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+      return String(localized: "Yesterday \(time)")
+    }
+    if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+      return format(date, template: "MMMdjmm", calendar: calendar, locale: locale)
+    }
+    return format(date, template: "yMMMd", calendar: calendar, locale: locale)
+  }
+
+  /// A stream's picture, such as 「2752 × 2064，120 Hz，HEVC」.
+  public static func picture(width: Int, height: Int, fps: Int, codec: String) -> String {
+    var parts: [String] = []
+    if width > 0, height > 0 {
+      parts.append("\(width) × \(height)")
+    }
+    if fps > 0 {
+      parts.append("\(fps) Hz")
+    }
+    if !codec.isEmpty {
+      parts.append(codec)
+    }
+    return parts.joined(separator: String(localized: ", "))
+  }
+
+  /// What a stream sends now, such as 「120 fps，48.2 Mbps」.
+  public static func rate(fps: Double, kbps: Double) -> String {
+    let frames = String(Int(fps.rounded()))
+    let megabits = String(format: "%.1f", kbps / 1000)
+    return String(localized: "\(frames) fps, \(megabits) Mbps")
+  }
+
+  /// Localized label for a session's network connection path, or nil when unknown.
+  public static func connectionPath(_ raw: String) -> String? {
+    switch raw.lowercased() {
+    case "usb":
+      String(localized: "USB Wired")
+    case "neighbor", "this_mac":
+      String(localized: "Home Wi-Fi")
+    case "router", "beyond_network":
+      String(localized: "Remote")
+    default:
+      nil
+    }
+  }
+
+  /// SF Symbol representing a session's network connection path.
+  public static func connectionSymbol(_ raw: String) -> String {
+    switch raw.lowercased() {
+    case "usb":
+      "cable.connector"
+    case "neighbor", "this_mac":
+      "wifi"
+    case "router", "beyond_network":
+      "globe"
+    default:
+      "network"
+    }
+  }
+
+  /// SF Symbol matching a paired device or client name (defaults to `ipad.landscape`).
+  public static func deviceSymbol(for name: String) -> String {
+    let lower = name.lowercased()
+    if lower.contains("iphone") || lower.contains("pixel") || lower.contains("galaxy") || lower.contains("android") || lower.contains("phone") {
+      return "iphone"
+    }
+    if lower.contains("macbook") || lower.contains("laptop") {
+      return "laptopcomputer"
+    }
+    if lower.contains("mac") || lower.contains("imac") || lower.contains("studio") || lower.contains("mini") {
+      return "desktopcomputer"
+    }
+    if lower.contains("apple tv") || lower.contains("shield") || lower.hasSuffix(" tv") || lower == "tv" {
+      return "appletv"
+    }
+    if lower.contains("vision") {
+      return "visionpro"
+    }
+    if lower.contains("deck") || lower.contains("ally") || lower.contains("legion") || lower.contains("gamepad") {
+      return "gamecontroller"
+    }
+    return "ipad.landscape"
+  }
+
+  /// Localized label for a resolved display layout (`extended`, `exclusive`, `physical`), or nil.
+  public static func layout(_ raw: String) -> String? {
+    switch raw.lowercased() {
+    case "extended":
+      String(localized: "Extend")
+    case "exclusive":
+      String(localized: "Replace Main")
+    case "physical":
+      String(localized: "Physical Display")
+    default:
+      nil
+    }
+  }
+
+  private static func format(_ date: Date, template: String, calendar: Calendar, locale: Locale) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.setLocalizedDateFormatFromTemplate(template)
+    return formatter.string(from: date)
+  }
+}

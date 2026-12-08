@@ -1,0 +1,470 @@
+diff --git a/BlackHole/BlackHole.c b/BlackHole/BlackHole.c
+index 143af9d..a3f5bb1 100644
+--- a/BlackHole/BlackHole.c
++++ b/BlackHole/BlackHole.c
+@@ -167,7 +167,9 @@ struct ObjectInfo {
+ 
+ #if kHas_Driver_Name_Format
+ #define                             kDriver_Name_Format                 "%ich"
++#ifndef kBox_UID
+ #define                             kBox_UID                            kDriver_Name kDriver_Name_Format "_UID"
++#endif
+ #define                             kDevice_UID                         kDriver_Name kDriver_Name_Format "_UID"
+ #define                             kDevice2_UID                        kDriver_Name kDriver_Name_Format "_2_UID"
+ #define                             kDevice_ModelUID                    kDriver_Name kDriver_Name_Format "_ModelUID"
+@@ -183,7 +185,9 @@ struct ObjectInfo {
+ 
+ 
+ #else
++#ifndef kBox_UID
+ #define                             kBox_UID                            kDriver_Name "_UID"
++#endif
+ #define                             kDevice_UID                         kDriver_Name "_UID"
+ #define                             kDevice2_UID                        kDriver_Name "_2_UID"
+ #define                             kDevice_ModelUID                    kDriver_Name "_ModelUID"
+@@ -262,7 +266,17 @@ static CFStringRef                  gBox_Name                           = NULL;
+ #ifndef kBox_Aquired
+ #define                             kBox_Aquired                 	true
+ #endif
++#ifndef kBox_PersistAcquired
++#define                             kBox_PersistAcquired            true
++#endif
++#ifndef kBox_AutoReleaseOnClientExit
++#define                             kBox_AutoReleaseOnClientExit    false
++#endif
+ static Boolean                      gBox_Acquired                       = kBox_Aquired;
++static pid_t                        gBox_OwnerPID                       = 0;
++static UInt32                       gBox_OwnerClientCount               = 0;
++static Boolean                      gBox_OwnerEverAttached              = false;
++static UInt64                       gBox_Generation                     = 0;
+ 
+ 
+ static pthread_mutex_t              gDevice_IOMutex                     = PTHREAD_MUTEX_INITIALIZER;
+@@ -749,6 +763,7 @@ static OSStatus	BlackHole_Initialize(AudioServerPlugInDriverRef inDriver, AudioS
+ 	
+ 	//	initialize the box acquired property from the settings
+ 	CFPropertyListRef theSettingsData = NULL;
++#if kBox_PersistAcquired
+ 	gPlugIn_Host->CopyFromStorage(gPlugIn_Host, CFSTR("box acquired"), &theSettingsData);
+ 	if(theSettingsData != NULL)
+ 	{
+@@ -764,9 +779,11 @@ static OSStatus	BlackHole_Initialize(AudioServerPlugInDriverRef inDriver, AudioS
+ 		}
+ 		CFRelease(theSettingsData);
+ 	}
++#endif
+ 	
+ 	//	initialize the box name from the settings
+-	gPlugIn_Host->CopyFromStorage(gPlugIn_Host, CFSTR("box acquired"), &theSettingsData);
++	theSettingsData = NULL;
++	gPlugIn_Host->CopyFromStorage(gPlugIn_Host, CFSTR("box name"), &theSettingsData);
+ 	if(theSettingsData != NULL)
+ 	{
+ 		if(CFGetTypeID(theSettingsData) == CFStringGetTypeID())
+@@ -780,7 +797,7 @@ static OSStatus	BlackHole_Initialize(AudioServerPlugInDriverRef inDriver, AudioS
+ 	//	set the box name directly as a last resort
+ 	if(gBox_Name == NULL)
+ 	{
+-		gBox_Name = CFSTR("BlackHole Box");
++		gBox_Name = get_device_name();
+ 	}
+ 	
+ 	//	calculate the host ticks per frame
+@@ -834,12 +851,40 @@ Done:
+ 	return theAnswer;
+ }
+ 
++#if kBox_AutoReleaseOnClientExit
++static void release_box_if_idle(UInt64 expectedGeneration)
++{
++	Boolean didRelease = false;
++	pthread_mutex_lock(&gPlugIn_StateMutex);
++	if(gBox_Acquired && gBox_Generation == expectedGeneration && gBox_OwnerEverAttached && gBox_OwnerClientCount == 0)
++	{
++		gBox_Acquired = false;
++		gBox_OwnerPID = 0;
++		gBox_OwnerEverAttached = false;
++		++gBox_Generation;
++		didRelease = true;
++	}
++	pthread_mutex_unlock(&gPlugIn_StateMutex);
++
++	if(didRelease && gPlugIn_Host != NULL)
++	{
++		AudioObjectPropertyAddress boxAddresses[2] = {
++			{ kAudioBoxPropertyAcquired, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++			{ kAudioBoxPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++		};
++		gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_Box, 2, boxAddresses);
++		AudioObjectPropertyAddress plugInAddresses[2] = {
++			{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++			{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++		};
++		gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 2, plugInAddresses);
++	}
++}
++#endif
++
+ static OSStatus	BlackHole_AddDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+ {
+ 	//	This method is used to inform the driver about a new client that is using the given device.
+-	//	This allows the device to act differently depending on who the client is. This driver does
+-	//	not need to track the clients using the device, so we just check the arguments and return
+-	//	successfully.
+ 	
+ 	#pragma unused(inClientInfo)
+ 	
+@@ -850,6 +895,19 @@ static OSStatus	BlackHole_AddDeviceClient(AudioServerPlugInDriverRef inDriver, A
+ 	FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "BlackHole_AddDeviceClient: bad driver reference");
+ 	FailWithAction(inDeviceObjectID != kObjectID_Device && inDeviceObjectID != kObjectID_Device2, theAnswer = kAudioHardwareBadObjectError, Done, "BlackHole_AddDeviceClient: bad device ID");
+ 
++#if kBox_AutoReleaseOnClientExit
++	if(inClientInfo != NULL)
++	{
++		pthread_mutex_lock(&gPlugIn_StateMutex);
++		if(gBox_Acquired && gBox_OwnerPID != 0 && inClientInfo->mProcessID == gBox_OwnerPID)
++		{
++			++gBox_OwnerClientCount;
++			gBox_OwnerEverAttached = true;
++		}
++		pthread_mutex_unlock(&gPlugIn_StateMutex);
++	}
++#endif
++
+ Done:
+ 	return theAnswer;
+ }
+@@ -857,8 +915,7 @@ Done:
+ static OSStatus	BlackHole_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, const AudioServerPlugInClientInfo* inClientInfo)
+ {
+ 	//	This method is used to inform the driver about a client that is no longer using the given
+-	//	device. This driver does not track clients, so we just check the arguments and return
+-	//	successfully.
++	//	device.
+ 	
+ 	#pragma unused(inClientInfo)
+ 	
+@@ -869,6 +926,34 @@ static OSStatus	BlackHole_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver
+ 	FailWithAction(inDriver != gAudioServerPlugInDriverRef, theAnswer = kAudioHardwareBadObjectError, Done, "BlackHole_RemoveDeviceClient: bad driver reference");
+ 	FailWithAction(inDeviceObjectID != kObjectID_Device && inDeviceObjectID != kObjectID_Device2, theAnswer = kAudioHardwareBadObjectError, Done, "BlackHole_RemoveDeviceClient: bad device ID");
+ 
++#if kBox_AutoReleaseOnClientExit
++	if(inClientInfo != NULL)
++	{
++		Boolean scheduleRelease = false;
++		UInt64 generation = 0;
++		pthread_mutex_lock(&gPlugIn_StateMutex);
++		if(gBox_Acquired && gBox_OwnerPID != 0 && inClientInfo->mProcessID == gBox_OwnerPID)
++		{
++			if(gBox_OwnerClientCount > 0)
++			{
++				--gBox_OwnerClientCount;
++			}
++			if(gBox_OwnerEverAttached && gBox_OwnerClientCount == 0)
++			{
++				scheduleRelease = true;
++				generation = gBox_Generation;
++			}
++		}
++		pthread_mutex_unlock(&gPlugIn_StateMutex);
++		if(scheduleRelease)
++		{
++			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3LL * NSEC_PER_SEC),
++			               dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
++			               ^() { release_box_if_idle(generation); });
++		}
++	}
++#endif
++
+ Done:
+ 	return theAnswer;
+ }
+@@ -1351,18 +1436,13 @@ static OSStatus	BlackHole_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef i
+ 			break;
+ 			
+ 		case kAudioObjectPropertyOwnedObjects:
+-			if(gBox_Acquired)
+-			{
+-				*outDataSize = 2 * sizeof(AudioClassID);
+-			}
+-			else
+-			{
+-				*outDataSize = sizeof(AudioClassID);
+-			}
++			pthread_mutex_lock(&gPlugIn_StateMutex);
++			*outDataSize = (gBox_Acquired ? 3 : 1) * sizeof(AudioObjectID);
++			pthread_mutex_unlock(&gPlugIn_StateMutex);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyBoxList:
+-			*outDataSize = sizeof(AudioClassID);
++			*outDataSize = sizeof(AudioObjectID);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyTranslateUIDToBox:
+@@ -1370,14 +1450,9 @@ static OSStatus	BlackHole_GetPlugInPropertyDataSize(AudioServerPlugInDriverRef i
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyDeviceList:
+-			if(gBox_Acquired)
+-			{
+-				*outDataSize = sizeof(AudioClassID)*2;
+-			}
+-			else
+-			{
+-				*outDataSize = 0;
+-			}
++			pthread_mutex_lock(&gPlugIn_StateMutex);
++			*outDataSize = gBox_Acquired ? (sizeof(AudioObjectID) * 2) : 0;
++			pthread_mutex_unlock(&gPlugIn_StateMutex);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyTranslateUIDToDevice:
+@@ -1452,26 +1527,32 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
+ 			//	number is allowed to be smaller than the actual size of the list. In such
+ 			//	case, only that number of items will be returned
+ 			theNumberItemsToFetch = inDataSize / sizeof(AudioObjectID);
+-			
+-			//	Clamp that to the number of boxes this driver implements (which is just 1)
+-			if(theNumberItemsToFetch > (gBox_Acquired ? 2 : 1))
+-			{
+-				theNumberItemsToFetch = (gBox_Acquired ? 2 : 1);
+-			}
+-			
+-			//	Write the devices' object IDs into the return value
+-			if(theNumberItemsToFetch > 1)
+-			{
+-				((AudioObjectID*)outData)[0] = kObjectID_Box;
+-				((AudioObjectID*)outData)[0] = kObjectID_Device;
+-			}
+-			else if(theNumberItemsToFetch > 0)
+ 			{
+-				((AudioObjectID*)outData)[0] = kObjectID_Box;
++				pthread_mutex_lock(&gPlugIn_StateMutex);
++				Boolean acquired = gBox_Acquired;
++				pthread_mutex_unlock(&gPlugIn_StateMutex);
++
++				UInt32 available = acquired ? 3 : 1;
++				if(theNumberItemsToFetch > available)
++				{
++					theNumberItemsToFetch = available;
++				}
++				if(theNumberItemsToFetch > 0)
++				{
++					((AudioObjectID*)outData)[0] = kObjectID_Box;
++				}
++				if(acquired && theNumberItemsToFetch > 1)
++				{
++					((AudioObjectID*)outData)[1] = kObjectID_Device;
++				}
++				if(acquired && theNumberItemsToFetch > 2)
++				{
++					((AudioObjectID*)outData)[2] = kObjectID_Device2;
++				}
+ 			}
+ 			
+ 			//	Return how many bytes we wrote to
+-			*outDataSize = theNumberItemsToFetch * sizeof(AudioClassID);
++			*outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyBoxList:
+@@ -1493,7 +1574,7 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
+ 			}
+ 			
+ 			//	Return how many bytes we wrote to
+-			*outDataSize = theNumberItemsToFetch * sizeof(AudioClassID);
++			*outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyTranslateUIDToBox:
+@@ -1503,25 +1584,13 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
+ 			//	qualifier doesn't match any devices. In such case, kAudioObjectUnknown is
+ 			//	the object ID to return.
+ 			FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: not enough space for the return value of kAudioPlugInPropertyTranslateUIDToBox");
+-			FailWithAction(inQualifierDataSize == sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: the qualifier is the wrong size for kAudioPlugInPropertyTranslateUIDToBox");
++			FailWithAction(inQualifierDataSize != sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: the qualifier is the wrong size for kAudioPlugInPropertyTranslateUIDToBox");
+ 			FailWithAction(inQualifierData == NULL, theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: no qualifier for kAudioPlugInPropertyTranslateUIDToBox");
+ 
+ 			CFStringRef boxUID = get_box_uid();
+ 
+ 			if(CFStringCompare(*((CFStringRef*)inQualifierData), boxUID, 0) == kCFCompareEqualTo)
+ 			{
+-				CFStringRef formattedString = CFStringCreateWithFormat(NULL, NULL, CFSTR(kBox_UID), kNumber_Of_Channels);
+-				if(CFStringCompare(*((CFStringRef*)inQualifierData), formattedString, 0) == kCFCompareEqualTo)
+-				{
+-					*((AudioObjectID*)outData) = kObjectID_Box;
+-				}
+-				else
+-				{
+-					*((AudioObjectID*)outData) = kAudioObjectUnknown;
+-				}
+-				*outDataSize = sizeof(AudioObjectID);
+-				CFRelease(formattedString);
+-
+ 				*((AudioObjectID*)outData) = kObjectID_Box;
+ 			}
+ 			else
+@@ -1537,40 +1606,48 @@ static OSStatus	BlackHole_GetPlugInPropertyData(AudioServerPlugInDriverRef inDri
+ 			//	number is allowed to be smaller than the actual size of the list. In such
+ 			//	case, only that number of items will be returned
+ 			theNumberItemsToFetch = inDataSize / sizeof(AudioObjectID);
+-			
+-			//	Clamp that to the number of devices this driver implements (which is just 1 if the
+-			//	box has been acquired)
+-			if(theNumberItemsToFetch > (gBox_Acquired ? 2 : 0))
+-			{
+-				theNumberItemsToFetch = (gBox_Acquired ? 2 : 0);
+-			}
+-			
+-			//	Write the devices' object IDs into the return value
+-			if(theNumberItemsToFetch > 1)
+ 			{
+-				((AudioObjectID*)outData)[0] = kObjectID_Device;
+-                ((AudioObjectID*)outData)[1] = kObjectID_Device2;
++				pthread_mutex_lock(&gPlugIn_StateMutex);
++				Boolean acquired = gBox_Acquired;
++				pthread_mutex_unlock(&gPlugIn_StateMutex);
++
++				UInt32 available = acquired ? 2 : 0;
++				if(theNumberItemsToFetch > available)
++				{
++					theNumberItemsToFetch = available;
++				}
++				if(theNumberItemsToFetch > 1)
++				{
++					((AudioObjectID*)outData)[0] = kObjectID_Device;
++					((AudioObjectID*)outData)[1] = kObjectID_Device2;
++				}
++				else if(theNumberItemsToFetch > 0)
++				{
++					((AudioObjectID*)outData)[0] = kObjectID_Device;
++				}
+ 			}
+-            else if(theNumberItemsToFetch > 0)
+-            {
+-                ((AudioObjectID*)outData)[0] = kObjectID_Device;
+-            }
+ 			
+ 			//	Return how many bytes we wrote to
+-			*outDataSize = theNumberItemsToFetch * sizeof(AudioClassID);
++			*outDataSize = theNumberItemsToFetch * sizeof(AudioObjectID);
+ 			break;
+ 			
+ 		case kAudioPlugInPropertyTranslateUIDToDevice:
+ 			//	This property takes the CFString passed in the qualifier and converts that
+-			//	to the object ID of the device it corresponds to. For this driver, there is
+-			//	just the one device. Note that it is not an error if the string in the
+-			//	qualifier doesn't match any devices. In such case, kAudioObjectUnknown is
+-			//	the object ID to return.
++			//	to the object ID of the device it corresponds to.
+ 			FailWithAction(inDataSize < sizeof(AudioObjectID), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: not enough space for the return value of kAudioPlugInPropertyTranslateUIDToDevice");
+-			FailWithAction(inQualifierDataSize == sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: the qualifier is the wrong size for kAudioPlugInPropertyTranslateUIDToDevice");
++			FailWithAction(inQualifierDataSize != sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: the qualifier is the wrong size for kAudioPlugInPropertyTranslateUIDToDevice");
+ 			FailWithAction(inQualifierData == NULL, theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetPlugInPropertyData: no qualifier for kAudioPlugInPropertyTranslateUIDToDevice");
+-            
+-            
++
++			pthread_mutex_lock(&gPlugIn_StateMutex);
++			Boolean deviceAcquired = gBox_Acquired;
++			pthread_mutex_unlock(&gPlugIn_StateMutex);
++
++			if(!deviceAcquired)
++			{
++				*((AudioObjectID*)outData) = kAudioObjectUnknown;
++				*outDataSize = sizeof(AudioObjectID);
++				break;
++			}
+ 			
+ 			CFStringRef deviceUID = get_device_uid();
+             CFStringRef device2UID = get_device2_uid();
+@@ -1910,16 +1987,16 @@ static OSStatus	BlackHole_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver
+ 			break;
+ 			
+ 		case kAudioObjectPropertyModelName:
+-			//	This is the human readable name of the maker of the box.
+-			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetBoxPropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the box");
+-			*((CFStringRef*)outData) = CFSTR("BlackHole");
++			//	This is the human readable name of the model of the box.
++			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetBoxPropertyData: not enough space for the return value of kAudioObjectPropertyModelName for the box");
++			*((CFStringRef*)outData) = CFSTR(kDriver_Name);
+ 			*outDataSize = sizeof(CFStringRef);
+ 			break;
+ 			
+ 		case kAudioObjectPropertyManufacturer:
+ 			//	This is the human readable name of the maker of the box.
+ 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetBoxPropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the box");
+-			*((CFStringRef*)outData) = CFSTR("Existential Audio Inc.");
++			*((CFStringRef*)outData) = CFSTR(kManufacturer_Name);
+ 			*outDataSize = sizeof(CFStringRef);
+ 			break;
+ 			
+@@ -1953,9 +2030,10 @@ static OSStatus	BlackHole_GetBoxPropertyData(AudioServerPlugInDriverRef inDriver
+ 			
+ 		case kAudioBoxPropertyBoxUID:
+ 			//	Boxes have UIDs the same as devices
+-			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetBoxPropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the box");
++			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_GetBoxPropertyData: not enough space for the return value of kAudioBoxPropertyBoxUID for the box");
+ 
+ 			*((CFStringRef*)outData) = get_box_uid();
++			*outDataSize = sizeof(CFStringRef);
+ 			break;
+ 			
+ 		case kAudioBoxPropertyTransportType:
+@@ -2119,12 +2197,28 @@ static OSStatus	BlackHole_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver
+ 			//	When the box is acquired, it means the contents, namely the device, are available to the system
+ 			{
+ 				FailWithAction(inDataSize != sizeof(UInt32), theAnswer = kAudioHardwareBadPropertySizeError, Done, "BlackHole_SetBoxPropertyData: wrong size for the data for kAudioBoxPropertyAcquired");
++				Boolean wantAcquired = (*((UInt32*)inData) != 0);
+ 				pthread_mutex_lock(&gPlugIn_StateMutex);
+-				if(gBox_Acquired != (*((UInt32*)inData) != 0))
++				if(gBox_Acquired != wantAcquired)
+ 				{
+ 					//	the new value is different from the old value, so save it
+-					gBox_Acquired = *((UInt32*)inData) != 0;
++					gBox_Acquired = wantAcquired;
++					++gBox_Generation;
++					if(wantAcquired)
++					{
++						gBox_OwnerPID = inClientProcessID;
++						gBox_OwnerClientCount = 0;
++						gBox_OwnerEverAttached = false;
++					}
++					else
++					{
++						gBox_OwnerPID = 0;
++						gBox_OwnerClientCount = 0;
++						gBox_OwnerEverAttached = false;
++					}
++#if kBox_PersistAcquired
+ 					gPlugIn_Host->WriteToStorage(gPlugIn_Host, CFSTR("box acquired"), gBox_Acquired ? kCFBooleanTrue : kCFBooleanFalse);
++#endif
+ 					
+ 					//	and it means that this property and the device list property have changed
+ 					*outNumberPropertiesChanged = 2;
+@@ -2138,10 +2232,23 @@ static OSStatus	BlackHole_SetBoxPropertyData(AudioServerPlugInDriverRef inDriver
+ 					//	but it also means that the device list has changed for the plug-in too
+ 					dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),	^()
+ 																									{
+-																										AudioObjectPropertyAddress theAddress = { kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+-																										gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 1, &theAddress);
++																										AudioObjectPropertyAddress theAddresses[2] = {
++																											{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++																											{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
++																										};
++																										gPlugIn_Host->PropertiesChanged(gPlugIn_Host, kObjectID_PlugIn, 2, theAddresses);
+ 																									});
+ 				}
++				else if(wantAcquired)
++				{
++					++gBox_Generation;
++					if(inClientProcessID != 0 && gBox_OwnerPID != inClientProcessID)
++					{
++						gBox_OwnerPID = inClientProcessID;
++						gBox_OwnerClientCount = 0;
++						gBox_OwnerEverAttached = false;
++					}
++				}
+ 				pthread_mutex_unlock(&gPlugIn_StateMutex);
+ 			}
+ 			break;

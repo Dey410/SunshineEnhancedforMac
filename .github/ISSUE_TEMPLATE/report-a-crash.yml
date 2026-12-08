@@ -1,0 +1,47 @@
+name: Report a Crash
+description: Sunshine Enhanced for Mac crashed. Attach the exported logs or macOS crash report so we can investigate.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### How to collect logs and crash info
+        1. Open **Sunshine Enhanced for Mac** and go to **Logs → Export Logs** (or **Diagnostics → Export Diagnostics**).
+        2. Optionally check `~/Library/Logs/DiagnosticReports/` for `.ips` crash reports for `SunshineEnhanced` or `Sunshine Enhanced for Mac`.
+        3. Attach the exported archive below.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Crash Summary
+      description: Briefly describe what you were doing when the crash occurred.
+      placeholder: Example – Crashed when starting a virtual display stream over USB.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce (if known)
+      description: List any steps that reliably reproduce the crash.
+      placeholder: |
+        1. Open Sunshine Enhanced for Mac
+        2. Connect from Moonlight / VoidLink
+        3. ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: crash_logs
+    attributes:
+      label: Logs / Crash Report
+      description: Drag and drop the exported `sunshine-enhanced-logs.zip` or macOS `.ips` crash report here.
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra_info
+    attributes:
+      label: Additional Details (optional)
+      description: Anything else that could help (macOS version, Mac model, displays attached, etc.).
+    validations:
+      required: false

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "SunshineEnhanced"
+dynamic = ["version"]
+description = "Helper scripts for Sunshine Enhanced for Mac"
+requires-python = ">=3.12"
+license = {text = "GPL-3.0-only"}
+
+dependencies = []
+
+[project.optional-dependencies]
+lint = [
+    "clang-format==20.*",
+    "flake8==7.3.0",
+]
+
+locale = [
+    "Babel==2.18.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Dey410/SunshineEnhanced"
+Repository = "https://github.com/Dey410/SunshineEnhanced"
+Issues = "https://github.com/Dey410/SunshineEnhanced/issues"
