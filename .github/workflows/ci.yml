@@ -12,13 +12,20 @@ on:
         type: string
   push:
     branches:
-      - '**'
+      - main
     tags:
-      - '*'
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'SECURITY.md'
+      - 'docs/**'
   pull_request:
     branches:
       - main
-      - master
+    paths-ignore:
+      - 'README.md'
+      - 'SECURITY.md'
+      - 'docs/**'
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
@@ -29,7 +36,7 @@ jobs:
     name: Version contracts
     permissions:
       contents: read
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
