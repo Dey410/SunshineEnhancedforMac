@@ -36,13 +36,9 @@
 // local includes
 #include "config.h"
 #include "config_key.h"
-#include "config_lutris.h"
-#include "config_playnite.h"
 #include "config_steam.h"
 #include "config_virtual_display_layout.h"
 #include "control_peer_timeout.h"
-#include "display_device.h"
-#include "display_helper_integration.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -61,7 +57,6 @@
 #include "version_compare.h"
 #include "video.h"
 #include "virtual_display_scale.h"
-#include "webrtc_stream.h"
 
 #include "platform/macos/virtual_display.h"
 
@@ -163,225 +158,6 @@ namespace config {
       return video_t::dd_t::config_option_e::disabled;  // Default to this if value is invalid
     }
 
-    video_t::dd_t::helper_engine_e helper_engine_from_view(const std::string_view value) {
-      if (value == "v2"sv) {
-        return video_t::dd_t::helper_engine_e::v2;
-      }
-      if (value == "legacy"sv) {
-        return video_t::dd_t::helper_engine_e::legacy;
-      }
-      return video_t::dd_t::helper_engine_e::automatic;  // "auto" / invalid
-    }
-
-    video_t::dd_t::resolution_option_e resolution_option_from_view(const std::string_view value) {
-#define _CONVERT_2_ARG_(str, val) \
-  if (value == #str##sv) \
-  return video_t::dd_t::resolution_option_e::val
-#define _CONVERT_(x) _CONVERT_2_ARG_(x, x)
-      _CONVERT_(disabled);
-      _CONVERT_2_ARG_(auto, automatic);
-      _CONVERT_(manual);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
-      return video_t::dd_t::resolution_option_e::disabled;  // Default to this if value is invalid
-    }
-
-    video_t::dd_t::refresh_rate_option_e refresh_rate_option_from_view(const ::std::string_view value) {
-#define _CONVERT_2_ARG_(str, val) \
-  if (value == #str##sv) \
-  return video_t::dd_t::refresh_rate_option_e::val
-#define _CONVERT_(x) _CONVERT_2_ARG_(x, x)
-      _CONVERT_(disabled);
-      _CONVERT_2_ARG_(auto, automatic);
-      _CONVERT_(manual);
-      _CONVERT_(prefer_highest);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
-      return video_t::dd_t::refresh_rate_option_e::disabled;  // Default to this if value is invalid
-    }
-
-    video_t::dd_t::hdr_option_e hdr_option_from_view(const ::std::string_view value) {
-#define _CONVERT_2_ARG_(str, val) \
-  if (value == #str##sv) \
-  return video_t::dd_t::hdr_option_e::val
-#define _CONVERT_(x) _CONVERT_2_ARG_(x, x)
-      _CONVERT_(disabled);
-      _CONVERT_2_ARG_(auto, automatic);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
-      return video_t::dd_t::hdr_option_e::disabled;  // Default to this if value is invalid
-    }
-
-    video_t::dd_t::hdr_request_override_e hdr_request_override_from_view(const std::string_view value) {
-#define _CONVERT_2_ARG_(str, val) \
-  if (value == #str##sv) \
-  return video_t::dd_t::hdr_request_override_e::val
-#define _CONVERT_(x) _CONVERT_2_ARG_(x, x)
-      _CONVERT_2_ARG_(auto, automatic);
-      _CONVERT_(force_on);
-      _CONVERT_(force_off);
-#undef _CONVERT_
-#undef _CONVERT_2_ARG_
-      return video_t::dd_t::hdr_request_override_e::automatic;
-    }
-
-    video_t::dd_t::mode_remapping_t mode_remapping_from_view(const std::string_view value) {
-      const auto parse_entry_list {[](const auto &entry_list, auto &output_field) {
-        for (auto &[_, entry] : entry_list) {
-          auto requested_resolution = entry.template get_optional<std::string>("requested_resolution"s);
-          auto requested_fps = entry.template get_optional<std::string>("requested_fps"s);
-          auto final_resolution = entry.template get_optional<std::string>("final_resolution"s);
-          auto final_refresh_rate = entry.template get_optional<std::string>("final_refresh_rate"s);
-
-          output_field.push_back(video_t::dd_t::mode_remapping_entry_t {requested_resolution.value_or(""), requested_fps.value_or(""), final_resolution.value_or(""), final_refresh_rate.value_or("")});
-        }
-      }};
-
-      // We need to add a wrapping object to make it valid JSON, otherwise ptree cannot parse it.
-      std::stringstream json_stream;
-      json_stream << "{\"dd_mode_remapping\":" << value << "}";
-
-      boost::property_tree::ptree json_tree;
-      boost::property_tree::read_json(json_stream, json_tree);
-
-      video_t::dd_t::mode_remapping_t output;
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.mixed"), output.mixed);
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.resolution_only"), output.resolution_only);
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.refresh_rate_only"), output.refresh_rate_only);
-
-      return output;
-    }
-
-    std::vector<std::string> snapshot_exclude_devices_from_view(const std::string_view value) {
-      std::vector<std::string> out;
-      auto add_id = [&out](std::string id) {
-        auto ltrim = [](std::string &s) {
-          s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](unsigned char ch) {
-                    return !std::isspace(ch);
-                  }));
-        };
-        auto rtrim = [](std::string &s) {
-          s.erase(std::find_if(s.rbegin(), s.rend(), [](unsigned char ch) {
-                    return !std::isspace(ch);
-                  }).base(),
-                  s.end());
-        };
-        ltrim(id);
-        rtrim(id);
-        if (id.size() >= 2 && id.front() == '"' && id.back() == '"') {
-          id = id.substr(1, id.size() - 2);
-        }
-        if (!id.empty()) {
-          out.push_back(std::move(id));
-        }
-      };
-
-      if (value.empty()) {
-        return out;
-      }
-
-      const std::string raw(value);
-      try {
-        auto j = nlohmann::json::parse(raw);
-        const nlohmann::json *arr = &j;
-        nlohmann::json nested;
-        if (j.is_object()) {
-          if (j.contains("exclude_devices")) {
-            nested = j["exclude_devices"];
-            arr = &nested;
-          } else if (j.contains("devices")) {
-            nested = j["devices"];
-            arr = &nested;
-          }
-        }
-        if (arr->is_array()) {
-          for (const auto &el : *arr) {
-            if (el.is_string()) {
-              add_id(el.get<std::string>());
-            } else if (el.is_object()) {
-              if (el.contains("device_id") && el["device_id"].is_string()) {
-                add_id(el["device_id"].get<std::string>());
-              } else if (el.contains("id") && el["id"].is_string()) {
-                add_id(el["id"].get<std::string>());
-              }
-            }
-          }
-        }
-        return out;
-      } catch (...) {
-      }
-
-      std::stringstream ss(raw);
-      std::string item;
-      while (std::getline(ss, item, ',')) {
-        add_id(item);
-      }
-      return out;
-    }
-
-    int snapshot_restore_hotkey_from_view(const std::string_view value) {
-      std::string raw(value);
-      auto trim = [](std::string &text) {
-        text.erase(
-          text.begin(),
-          std::find_if(text.begin(), text.end(), [](unsigned char ch) {
-            return !std::isspace(ch);
-          })
-        );
-        text.erase(
-          std::find_if(text.rbegin(), text.rend(), [](unsigned char ch) {
-            return !std::isspace(ch);
-          }).base(),
-          text.end()
-        );
-      };
-      trim(raw);
-      if (raw.empty()) {
-        return 0;
-      }
-
-      std::string lower = raw;
-      for (auto &ch : lower) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-      }
-
-      if (lower == "disabled"sv || lower == "none"sv || lower == "off"sv) {
-        return 0;
-      }
-
-      if (lower.rfind("vk_", 0) == 0) {
-        lower.erase(0, 3);
-      }
-
-      if (lower.rfind("0x", 0) == 0 && lower.size() > 2) {
-        int v = util::from_hex<int>(lower.substr(2));
-        return (v > 0 && v <= 0xFF) ? v : 0;
-      }
-
-      if (lower.size() >= 2 && lower[0] == 'f') {
-        int fkey = (int) util::from_view(std::string_view {lower}.substr(1));
-        if (fkey >= 1 && fkey <= 24) {
-          return 0x70 + (fkey - 1);
-        }
-      }
-
-      if (lower.size() == 1) {
-        unsigned char ch = static_cast<unsigned char>(lower[0]);
-        if (ch >= 'a' && ch <= 'z') {
-          return static_cast<int>(std::toupper(ch));
-        }
-        if (ch >= '0' && ch <= '9') {
-          return static_cast<int>(ch);
-        }
-      }
-
-      int v = (int) util::from_view(lower);
-      return (v > 0 && v <= 0xFF) ? v : 0;
-    }
-
-    std::uint32_t snapshot_restore_hotkey_modifiers_from_view(const std::string_view) {
-      return 0;
-    }
   }  // namespace dd
 
   video_t::virtual_display_mode_e virtual_display_mode_from_view(const ::std::string_view value) {
@@ -401,13 +177,9 @@ namespace config {
 
   video_t video {
     true,  // limit_framerate
-    true,  // double_refreshrate
-
-    28,  // qp
 
     0,  // hevc_mode
     0,  // av1_mode
-    true,  // pyrowave
 
     2,  // min_threads
     {
@@ -423,22 +195,6 @@ namespace config {
       -1,
     },  // vt
 
-    {
-      2,  // vk.tune (default: ll - low latency)
-      2,  // vk.rc_mode (default: cbr)
-    },  // vk
-
-    {
-      false,  // rtx_hdr.enabled
-      false,  // rtx_hdr.force_sdr
-      0,  // rtx_hdr.sdr_brightness
-      0,  // rtx_hdr.contrast
-      0,  // rtx_hdr.saturation
-      50,  // rtx_hdr.middle_gray
-      1000,  // rtx_hdr.peak_brightness
-    },  // rtx_hdr
-
-    {},  // capture
     {},  // encoder
     {},  // adapter_name
     {},  // adapter_pnp_id
@@ -448,7 +204,6 @@ namespace config {
     video_t::virtual_display_layout_e::automatic,  // virtual_display_layout
     true,  // virtual_display_keep_while_paused
 
-    4,  // virtual_display_max_clients
     false,  // remote_monitor_mute_audio
     false,  // remote_monitor_disconnect_on_stream_end
     false,  // remote_monitor_disconnect_on_client_disconnect
@@ -457,51 +212,22 @@ namespace config {
 
     {
       video_t::dd_t::config_option_e::verify_only,  // configuration_option
-      video_t::dd_t::resolution_option_e::automatic,  // resolution_option
-      {},  // manual_resolution
-      video_t::dd_t::refresh_rate_option_e::automatic,  // refresh_rate_option
-      {},  // manual_refresh_rate
-      video_t::dd_t::hdr_option_e::automatic,  // hdr_option
-      video_t::dd_t::hdr_request_override_e::automatic,  // hdr_request_override
-      3s,  // config_revert_delay
-      false,  // remove_virtual_display_after_restore (retain stable identities by default)
       {},  // config_revert_on_disconnect
       7200,  // paused_virtual_display_timeout_secs (2 hours)
-      true,  // always_restore_from_golden (uses session fallback until a golden snapshot exists)
-      video_t::dd_t::helper_engine_e::automatic,  // display_helper_engine
-      0,  // snapshot_restore_hotkey
-      0,  // snapshot_restore_hotkey_modifiers
-      0,  // end_stream_hotkey (disabled by default)
-      0x7,  // end_stream_hotkey_modifiers (ctrl+alt+shift)
-      true,  // use_sunshine_virtual_display_driver
-      false,  // activate_virtual_display
       0,  // virtual_display_scale_percent
-      0,  // virtual_display_permanent_count
-      false,  // virtual_display_permanent_count_configured
-      {},  // virtual_display_outputs (Linux; empty auto-discovers Sunshine Enhanced VKMS connectors)
-      {},  // snapshot_exclude_devices
-      {},  // mode_remapping
-      {false},  // wa
-      true,  // vulkan_hdr_layer
-      false  // wayland_hdr_compatibility
     },  // display_device
 
     0,  // max_bitrate
     20,  // minimum_fps_target (FPS; 0 uses the capture/encoder path fallback)
-    true,  // wgc_pacing_smoothing
     "1920x1080x60",  // fallback_mode
-    false,  // ignore_encoder_probe_failure
-    true  // wgc_direct_encoder_input
   };
 
   audio_t audio {
     {},  // audio_sink
     {},  // virtual_sink
     true,  // stream audio
-    true,  // install_steam_drivers
     true,  // keep_sink_default
     true,  // auto_capture
-    false,  // audio_sink_capture_only
   };
 
   stream_t stream {
@@ -514,7 +240,6 @@ namespace config {
     false,  // pacing_batch_demand_limit (experimental per-call demand-based sizing; default off)
     false,  // pacing_group_demand_limit (experimental per-frame group pacing; default off)
     false,  // host_adaptive_pacing (experimental loss-responsive packet spacing; default off)
-    20,  // pyrowave_critical_fec_percentage
 
     ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
@@ -552,45 +277,14 @@ namespace config {
       platf::supported_gamepads(nullptr).front().name.data(),
       platf::supported_gamepads(nullptr).front().name.size(),
     },  // Default gamepad
-    true,  // back as touchpad click enabled (manual DS4 only)
-    true,  // client gamepads with motion events are emulated as DS4
-    true,  // client gamepads with touchpads are emulated as DS4
-    true,  // ds5_inputtino_randomize_mac
-    true,  // proton_dualsense_compatibility
     1.0,  // dualsense_haptics_gain
 
     true,  // keyboard enabled
     true,  // mouse enabled
-    "auto",  // Windows keyboard and mouse input backend
     true,  // controller enabled
-    true,  // always send scancodes
     true,  // high resolution scrolling
     true,  // native pen/touch support
     false,  // enable input only mode
-    true,  // forward_rumble
-  };
-
-  frame_limiter_t frame_limiter {
-    false,  // enable
-    "auto",  // provider
-    0,  // fps_limit
-    "custom",  // mangohud_preset
-    false,  // mangohud_always_show_graph
-    "late",  // mangohud_limiter_method
-    false,  // disable_vsync
-    frame_limiter_t::virtual_display_capture_mode_e::enabled
-  };
-
-  // Windows-only: RTSS defaults
-  rtss_t rtss {
-    {},  // install_path
-    "async",  // frame_limit_type
-    false  // allow_virtual_display_override
-  };
-
-  lossless_scaling_t lossless_scaling {
-    {},  // exe_path
-    false  // legacy_auto_detect
   };
 
   namespace {
@@ -648,9 +342,6 @@ namespace config {
     const audio_t default_audio = audio;
     const stream_t default_stream = stream;
     const input_t default_input = input;
-    const frame_limiter_t default_frame_limiter = frame_limiter;
-    const rtss_t default_rtss = rtss;
-    const lossless_scaling_t default_lossless_scaling = lossless_scaling;
     const sunshine_t default_sunshine = sunshine;
 
     std::unordered_map<std::string, std::string> command_line_overrides;
@@ -666,9 +357,6 @@ namespace config {
       audio = default_audio;
       stream = default_stream;
       input = default_input;
-      frame_limiter = default_frame_limiter;
-      rtss = default_rtss;
-      lossless_scaling = default_lossless_scaling;
 
       sunshine = default_sunshine;
       sunshine.username = preserved_username;
@@ -1270,26 +958,9 @@ namespace config {
     drop_deprecated_option("isolated_virtual_display_option");
     drop_deprecated_option("legacy_virtual_display_mode");
 
-    auto remap_option = [&](const char *old_name, const char *new_name) {
-      auto it = vars.find(old_name);
-      if (it == vars.end()) {
-        return;
-      }
-      BOOST_LOG(info) << "config: [" << old_name << "] renamed to [" << new_name << "], applying provided value.";
-      if (!vars.count(new_name)) {
-        vars.emplace(new_name, it->second);
-      }
-      vars.erase(it);
-      modified_config_settings.erase(old_name);
-    };
-
-    remap_option("double_refreshrate", "dd_wa_virtual_double_refresh");
-
     bool_f(vars, "limit_framerate", video.limit_framerate);
-    int_f(vars, "qp", video.qp);
     int_between_f(vars, "hevc_mode", video.hevc_mode, {0, 3});
     int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
-    bool_f(vars, "pyrowave", video.pyrowave);
     int_f(vars, "min_threads", video.min_threads);
     string_f(vars, "sw_preset", video.sw.sw_preset);
     if (!video.sw.sw_preset.empty()) {
@@ -1302,20 +973,8 @@ namespace config {
     int_f(vars, "vt_software", video.vt.vt_require_sw, vt::force_software_from_view);
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
 
-    int_f(vars, "vk_tune", video.vk.tune);
-    int_f(vars, "vk_rc_mode", video.vk.rc_mode);
 
-    bool_f(vars, "rtx_hdr", video.rtx_hdr.enabled);
-    bool_f(vars, "rtx_hdr_force_sdr", video.rtx_hdr.force_sdr);
-    int_between_f(vars, "rtx_hdr_sdr_brightness", video.rtx_hdr.sdr_brightness, {0, 100});
-    int_between_f(vars, "rtx_hdr_contrast", video.rtx_hdr.contrast, {-100, 100});
-    int_between_f(vars, "rtx_hdr_saturation", video.rtx_hdr.saturation, {-100, 100});
-    int_between_f(vars, "rtx_hdr_middle_gray", video.rtx_hdr.middle_gray, {10, 100});
-    int_between_f(vars, "rtx_hdr_peak_brightness", video.rtx_hdr.peak_brightness, {400, 2000});
 
-    string_f(vars, "capture", video.capture);
-    bool_f(vars, "wgc_pacing_smoothing", video.wgc_pacing_smoothing);
-    bool_f(vars, "wgc_direct_encoder_input", video.wgc_direct_encoder_input);
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "adapter_pnp_id", video.adapter_pnp_id);
@@ -1331,7 +990,6 @@ namespace config {
     generic_f(vars, "virtual_display_mode", video.virtual_display_mode, virtual_display_mode_from_view);
     generic_f(vars, "virtual_display_layout", video.virtual_display_layout, virtual_display_layout_from_view);
     bool_f(vars, "virtual_display_keep_while_paused", video.virtual_display_keep_while_paused);
-    int_between_f(vars, "virtual_display_max_clients", video.virtual_display_max_clients, {1, 8});
     bool_f(vars, "remote_monitor_mute_audio", video.remote_monitor_mute_audio);
     bool_f(vars, "remote_monitor_disconnect_on_stream_end", video.remote_monitor_disconnect_on_stream_end);
     bool_f(vars, "remote_monitor_disconnect_on_client_disconnect", video.remote_monitor_disconnect_on_client_disconnect);
@@ -1339,30 +997,12 @@ namespace config {
     bool_f(vars, "remote_monitor_confirm_app_replacement", video.remote_monitor_confirm_app_replacement);
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);
-    generic_f(vars, "dd_resolution_option", video.dd.resolution_option, dd::resolution_option_from_view);
-    string_f(vars, "dd_manual_resolution", video.dd.manual_resolution);
-    generic_f(vars, "dd_refresh_rate_option", video.dd.refresh_rate_option, dd::refresh_rate_option_from_view);
-    string_f(vars, "dd_manual_refresh_rate", video.dd.manual_refresh_rate);
-    generic_f(vars, "dd_hdr_option", video.dd.hdr_option, dd::hdr_option_from_view);
-    generic_f(vars, "dd_hdr_request_override", video.dd.hdr_request_override, dd::hdr_request_override_from_view);
-    {
-      int value = -1;
-      int_between_f(vars, "dd_config_revert_delay", value, {0, std::numeric_limits<int>::max()});
-      if (value >= 0) {
-        video.dd.config_revert_delay = std::chrono::milliseconds {value};
-      }
-    }
-    bool_f(vars, "dd_remove_virtual_display_after_restore", video.dd.remove_virtual_display_after_restore);
     bool_f(vars, "dd_config_revert_on_disconnect", video.dd.config_revert_on_disconnect);
     {
       int value = 0;
       int_between_f(vars, "dd_paused_virtual_display_timeout_secs", value, {0, std::numeric_limits<int>::max()});
       video.dd.paused_virtual_display_timeout_secs = std::max(0, value);
     }
-    bool_f(vars, "dd_always_restore_from_golden", video.dd.always_restore_from_golden);
-    generic_f(vars, "dd_display_helper_engine", video.dd.display_helper_engine, dd::helper_engine_from_view);
-    bool_f(vars, "dd_use_sunshine_virtual_display_driver", video.dd.use_sunshine_virtual_display_driver);
-    bool_f(vars, "dd_activate_virtual_display", video.dd.activate_virtual_display);
     {
       int value = video.dd.virtual_display_scale_percent;
       int_f(vars, "dd_virtual_display_scale", value);
@@ -1373,45 +1013,6 @@ namespace config {
                            << "%; use -1 (recommended), 0, 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, or 500.";
       }
     }
-    bool_f(vars, "vulkan_hdr_layer", video.dd.vulkan_hdr_layer);
-    bool_f(vars, "wayland_hdr_compatibility", video.dd.wayland_hdr_compatibility);
-    {
-      auto it = vars.find("dd_virtual_display_permanent_count");
-      if (it == std::end(vars)) {
-        it = vars.find("dd_vdd_static_monitor_count");
-      }
-      video.dd.virtual_display_permanent_count_configured = it != std::end(vars);
-      if (it != std::end(vars)) {
-        int value = 0;
-        int_between_f(vars, it->first, value, {0, SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT});
-        video.dd.virtual_display_permanent_count = std::clamp(value, 0, SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT);
-      }
-    }
-    generic_f(vars, "virtual_display_outputs", video.dd.virtual_display_outputs, dd::snapshot_exclude_devices_from_view);
-    generic_f(vars, "dd_snapshot_exclude_devices", video.dd.snapshot_exclude_devices, dd::snapshot_exclude_devices_from_view);
-    {
-      auto it = vars.find("dd_snapshot_restore_hotkey");
-      if (it != std::end(vars)) {
-        video.dd.snapshot_restore_hotkey = dd::snapshot_restore_hotkey_from_view(it->second);
-        vars.erase(it);
-      }
-    }
-    {
-      auto it = vars.find("dd_snapshot_restore_hotkey_modifiers");
-      if (it != std::end(vars)) {
-        video.dd.snapshot_restore_hotkey_modifiers = dd::snapshot_restore_hotkey_modifiers_from_view(it->second);
-        vars.erase(it);
-      }
-    }
-    generic_f(vars, "end_stream_hotkey", video.dd.end_stream_hotkey, dd::snapshot_restore_hotkey_from_view);
-    {
-      auto it = vars.find("end_stream_hotkey_modifiers");
-      if (it != std::end(vars)) {
-        video.dd.end_stream_hotkey_modifiers = dd::snapshot_restore_hotkey_modifiers_from_view(it->second);
-        vars.erase(it);
-      }
-    }
-    generic_f(vars, "dd_mode_remapping", video.dd.mode_remapping, dd::mode_remapping_from_view);
     // Legacy HDR workaround options (no longer supported). Consume keys to avoid unknown-option warnings.
     {
       bool unused_hdr_toggle = false;
@@ -1422,84 +1023,11 @@ namespace config {
         BOOST_LOG(warning) << "config: HDR toggle workaround options are no longer supported and will be ignored.";
       }
     }
-    bool_f(vars, "dd_wa_dummy_plug_hdr10", video.dd.wa.dummy_plug_hdr10);
 
     int_f(vars, "max_bitrate", video.max_bitrate);
     double_between_f(vars, "minimum_fps_target", video.minimum_fps_target, {0.0, 1000.0});
 
     string_f(vars, "fallback_mode", video.fallback_mode);
-    bool_f(vars, "ignore_encoder_probe_failure", video.ignore_encoder_probe_failure);
-
-    // Cross-platform frame limiter options. Provider-specific RTSS settings below remain Windows-only.
-    bool_f(vars, "frame_limiter_enable", frame_limiter.enable);
-    string_f(vars, "frame_limiter_provider", frame_limiter.provider);
-    if (frame_limiter.provider.empty()) {
-      frame_limiter.provider = "auto";
-    }
-    frame_limit_millihz_f(vars, "frame_limiter_fps_limit", frame_limiter.fps_limit_millihz);
-    string_f(vars, "mangohud_preset", frame_limiter.mangohud_preset);
-    boost::algorithm::to_lower(frame_limiter.mangohud_preset);
-    boost::algorithm::trim(frame_limiter.mangohud_preset);
-    if (frame_limiter.mangohud_preset != "custom" &&
-        frame_limiter.mangohud_preset != "1" &&
-        frame_limiter.mangohud_preset != "2" &&
-        frame_limiter.mangohud_preset != "3" &&
-        frame_limiter.mangohud_preset != "4") {
-      BOOST_LOG(warning) << "config: Unknown mangohud_preset '"
-                         << frame_limiter.mangohud_preset << "'; using custom.";
-      frame_limiter.mangohud_preset = "custom";
-    }
-    bool_f(vars, "mangohud_always_show_graph", frame_limiter.mangohud_always_show_graph);
-    string_f(vars, "mangohud_limiter_method", frame_limiter.mangohud_limiter_method);
-    boost::algorithm::to_lower(frame_limiter.mangohud_limiter_method);
-    boost::algorithm::trim(frame_limiter.mangohud_limiter_method);
-    if (frame_limiter.mangohud_limiter_method != "early" &&
-        frame_limiter.mangohud_limiter_method != "late") {
-      BOOST_LOG(warning) << "config: Unknown mangohud_limiter_method '"
-                         << frame_limiter.mangohud_limiter_method << "'; using late.";
-      frame_limiter.mangohud_limiter_method = "late";
-    }
-    bool_f(vars, "frame_limiter_disable_vsync", frame_limiter.disable_vsync);
-    bool_f(vars, "rtss_disable_vsync_ullm", frame_limiter.disable_vsync);
-    {
-      std::string virtual_capture_mode;
-      string_f(vars, "frame_limiter_auto_virtual_framegen", virtual_capture_mode);
-      if (!virtual_capture_mode.empty()) {
-        boost::algorithm::to_lower(virtual_capture_mode);
-        boost::algorithm::trim(virtual_capture_mode);
-        using mode_e = frame_limiter_t::virtual_display_capture_mode_e;
-        if (virtual_capture_mode == "legacy" || virtual_capture_mode == "2x" ||
-            virtual_capture_mode == "fixed-2x" || virtual_capture_mode == "fixed_2x") {
-          frame_limiter.virtual_display_capture_mode = mode_e::legacy;
-        } else if (virtual_capture_mode == "vrr" || virtual_capture_mode == "1000hz" ||
-                   virtual_capture_mode == "1000" || virtual_capture_mode == "fixed-1000hz" ||
-                   virtual_capture_mode == "fixed_1000hz") {
-          frame_limiter.virtual_display_capture_mode = mode_e::vrr;
-        } else if (virtual_capture_mode == "false" || virtual_capture_mode == "no" ||
-                   virtual_capture_mode == "disable" || virtual_capture_mode == "disabled" ||
-                   virtual_capture_mode == "off" || virtual_capture_mode == "0") {
-          frame_limiter.virtual_display_capture_mode = mode_e::disabled;
-        } else if (virtual_capture_mode == "enabled" || virtual_capture_mode == "enable" ||
-                   virtual_capture_mode == "true" || virtual_capture_mode == "yes" ||
-                   virtual_capture_mode == "on" || virtual_capture_mode == "1" ||
-                   virtual_capture_mode == "smooth" || virtual_capture_mode == "smoother") {
-          frame_limiter.virtual_display_capture_mode = mode_e::enabled;
-        } else {
-          BOOST_LOG(warning) << "config: Unknown frame_limiter_auto_virtual_framegen mode '"
-                             << virtual_capture_mode << "'; using enabled.";
-          frame_limiter.virtual_display_capture_mode = mode_e::enabled;
-        }
-      }
-    }
-    string_f(vars, "rtss_install_path", rtss.install_path);
-    string_f(vars, "rtss_frame_limit_type", rtss.frame_limit_type);
-    bool_f(vars, "rtss_allow_virtual_display_override", rtss.allow_virtual_display_override);
-    if (video.dd.wa.dummy_plug_hdr10 && !frame_limiter.disable_vsync) {
-      BOOST_LOG(info) << "config: Forcing frame_limiter_disable_vsync=1 due to dummy plug HDR10 workaround (VSYNC override required).";
-      frame_limiter.disable_vsync = true;
-    }
-    string_f(vars, "lossless_scaling_path", lossless_scaling.exe_path);
-    bool_f(vars, "lossless_scaling_legacy_auto_detect", lossless_scaling.legacy_auto_detect);
 
     path_f(vars, "pkey", nvhttp.pkey);
     path_f(vars, "cert", nvhttp.cert);
@@ -1527,8 +1055,6 @@ namespace config {
     bool_f(vars, "stream_mic", audio.stream_mic);
     string_restricted_f(vars, "audio_format", audio.format, {"opus"sv, "ac3"sv, "eac3"sv});
     bool_f(vars, "high_quality_audio", audio.high_quality_audio);
-    bool_f(vars, "audio_sink_capture_only", audio.sink_capture_only);
-    bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
     bool_f(vars, "keep_sink_default", audio.keep_default);
     bool_f(vars, "auto_capture_sink", audio.auto_capture);
 
@@ -1594,8 +1120,6 @@ namespace config {
     int_between_f(vars, "fec_percentage", stream.fec_percentage, {0, 255});
     int_between_f(vars, "pacing_max_bitrate_kbps", stream.pacing_max_bitrate_kbps, {0, 10000000});
     int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
-    vars.erase("pyrowave_send_rate_mbps");
-    int_between_f(vars, "pyrowave_critical_fec_percentage", stream.pyrowave_critical_fec_percentage, {0, 255});
     int_between_f(vars, "video_max_batch_size_kb", stream.video_max_batch_size_kb, {0, 64});
     bool_f(vars, "pacing_batch_demand_limit", stream.pacing_batch_demand_limit);
     bool_f(vars, "pacing_group_demand_limit", stream.pacing_group_demand_limit);
@@ -1641,18 +1165,11 @@ namespace config {
     }
 
     string_restricted_f(vars, "gamepad"s, input.gamepad, get_supported_gamepad_options());
-    bool_f(vars, "ds4_back_as_touchpad_click", input.ds4_back_as_touchpad_click);
-    bool_f(vars, "motion_as_ds4", input.motion_as_ds4);
-    bool_f(vars, "proton_dualsense_compatibility", input.proton_dualsense_compatibility);
     double_between_f(vars, "dualsense_haptics_gain", input.dualsense_haptics_gain, {0.0, 4.0});
-    bool_f(vars, "touchpad_as_ds4", input.touchpad_as_ds4);
 
     bool_f(vars, "mouse", input.mouse);
     bool_f(vars, "keyboard", input.keyboard);
-    string_restricted_f(vars, "keyboard_mouse_backend", input.keyboard_mouse_backend, {"auto"sv, "sendinput"sv, "vhf"sv});
     bool_f(vars, "controller", input.controller);
-
-    bool_f(vars, "always_send_scancodes", input.always_send_scancodes);
 
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
@@ -1666,7 +1183,6 @@ namespace config {
     bool_f(vars, "envvar_compatibility_mode", sunshine.envvar_compatibility_mode);
     bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
     bool_f(vars, "legacy_ordering", sunshine.legacy_ordering);
-    bool_f(vars, "forward_rumble", input.forward_rumble);
 
     int port = sunshine.port;
     int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
@@ -1734,8 +1250,6 @@ namespace config {
       }
     }
 
-    // Provider settings are cross-platform. Playnite remains Windows-only,
-    // while Steam's parser enforces the Linux Steam-only policy.
     managed_app_focus::settings = managed_app_focus::parse_policy(vars);
     config::apply_steam(vars);
 
@@ -1887,13 +1401,6 @@ namespace config {
       // the path is incorrect or inaccessible.
       apply_config(std::move(vars));
       config_loaded = true;
-
-      // Persist snapshot exclusion devices to vibeshine_state.json on startup so the display
-      // helper can read them directly without depending on IPC from Sunshine.
-      statefile::save_snapshot_exclude_devices(video.dd.snapshot_exclude_devices);
-      // Persist the resolved config (including custom files and command-line overrides)
-      // so recovery at next logon does not require a live host/IPC connection.
-      statefile::save_display_restore_preference(video.dd.always_restore_from_golden);
     } catch (const std::filesystem::filesystem_error &err) {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     } catch (const boost::filesystem::filesystem_error &err) {
@@ -1997,55 +1504,30 @@ namespace config {
         // Input behavior
         "controller",
         "gamepad",
-        "ds4_back_as_touchpad_click",
-        "motion_as_ds4",
-        "touchpad_as_ds4",
         "back_button_timeout",
         "guide_button_key",
         "guide_button_controller",
         "keyboard",
         "key_repeat_delay",
         "key_repeat_frequency",
-        "always_send_scancodes",
         "key_rightalt_to_key_win",
         "mouse",
         "high_resolution_scrolling",
         "native_pen_touch",
         "keybindings",
-        "ds5_inputtino_randomize_mac",
-        "proton_dualsense_compatibility",
         "dualsense_haptics_gain",
 
         // Stream audio/video and display automation
         "audio_sink",
-        "audio_sink_capture_only",
         "virtual_sink",
         "stream_audio",
         "stream_mic",
         "adapter_name",
         "adapter_pnp_id",
         "dd_configuration_option",
-        "dd_resolution_option",
-        "dd_manual_resolution",
-        "dd_refresh_rate_option",
-        "dd_manual_refresh_rate",
-        "dd_hdr_option",
-        "dd_hdr_request_override",
-        "dd_config_revert_delay",
         "dd_config_revert_on_disconnect",
         "dd_paused_virtual_display_timeout_secs",
-        "dd_always_restore_from_golden",
-        "dd_display_helper_engine",
-        "dd_snapshot_exclude_devices",
-        "dd_snapshot_restore_hotkey",
-        "dd_snapshot_restore_hotkey_modifiers",
-        "dd_use_sunshine_virtual_display_driver",
-        "dd_activate_virtual_display",
         "dd_virtual_display_scale",
-        "dd_virtual_display_permanent_count",
-        "virtual_display_outputs",
-        "dd_mode_remapping",
-        "dd_wa_dummy_plug_hdr10",
         "max_bitrate",
         "minimum_fps_target",
 
@@ -2055,40 +1537,20 @@ namespace config {
         "pacing_batch_demand_limit",
         "pacing_group_demand_limit",
         "host_adaptive_pacing",
-        "pyrowave_critical_fec_percentage",
-        "qp",
         "min_threads",
         "hevc_mode",
         "av1_mode",
-        "capture",
         "encoder",
 
-        // Playnite per-app focus behavior
+        // Per-app focus behavior for provider-launched games
         "playnite_focus_attempts",
         "playnite_focus_timeout_secs",
         "playnite_focus_exit_on_first",
-
-        // Frame limiter behavior
-        "frame_limiter_enable",
-        "frame_limiter_provider",
-        "frame_limiter_fps_limit",
-        "frame_limiter_auto_virtual_framegen",
-        "rtss_frame_limit_type",
-        "frame_limiter_disable_vsync",
 
         // Encoder tuning
         "vt_coder",
         "vt_software",
         "vt_realtime",
-        "vk_tune",
-        "vk_rc_mode",
-        "rtx_hdr",
-        "rtx_hdr_force_sdr",
-        "rtx_hdr_sdr_brightness",
-        "rtx_hdr_contrast",
-        "rtx_hdr_saturation",
-        "rtx_hdr_middle_gray",
-        "rtx_hdr_peak_brightness",
         "sw_preset",
         "sw_tune",
       };
@@ -2108,10 +1570,7 @@ namespace config {
       return rtsp_stream::has_pending_launch_or_startup() ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             webrtc_stream::has_teardown_in_progress();
+             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
     }
 
     std::uint64_t set_runtime_output_name_override_impl(std::optional<std::string> output_name, std::optional<std::string> exclusive_private_capture = std::nullopt, bool replace_private_only = false) {
@@ -2304,23 +1763,9 @@ namespace config {
         const auto prev_host_adaptive_pacing = stream.host_adaptive_pacing;
         const auto prev_enable_discovery = sunshine.enable_discovery;
         const auto prev_dd_config_opt = video.dd.configuration_option;
-      const auto prev_dd_resolution_opt = video.dd.resolution_option;
-      const auto prev_dd_refresh_rate_opt = video.dd.refresh_rate_option;
-      const auto prev_dd_hdr_opt = video.dd.hdr_option;
-      const auto prev_dd_hdr_req_override = video.dd.hdr_request_override;
-      const auto prev_dd_manual_resolution = video.dd.manual_resolution;
-      const auto prev_dd_manual_refresh_rate = video.dd.manual_refresh_rate;
-      const auto prev_dd_revert_delay = video.dd.config_revert_delay;
       const auto prev_dd_revert_on_disconnect = video.dd.config_revert_on_disconnect;
       const auto prev_dd_paused_virtual_display_timeout_secs = video.dd.paused_virtual_display_timeout_secs;
-      const auto prev_dd_use_sunshine_virtual_display_driver = video.dd.use_sunshine_virtual_display_driver;
-      const auto prev_dd_activate_virtual_display = video.dd.activate_virtual_display;
       const auto prev_dd_virtual_display_scale_percent = video.dd.virtual_display_scale_percent;
-      const auto prev_dd_virtual_display_permanent_count = video.dd.virtual_display_permanent_count;
-      const auto prev_dd_virtual_display_permanent_count_configured = video.dd.virtual_display_permanent_count_configured;
-      const auto prev_virtual_display_outputs = video.dd.virtual_display_outputs;
-      const auto prev_dd_snapshot_exclude_devices = video.dd.snapshot_exclude_devices;
-      const auto prev_dd_dummy_plug = video.dd.wa.dummy_plug_hdr10;
       const auto prev_session_history_enabled = sunshine.session_history_enabled;
       const auto prev_realtime_stats_enabled = sunshine.realtime_stats_enabled;
       const auto prev_realtime_stats_poll_interval_ms = sunshine.realtime_stats_poll_interval_ms;
@@ -2355,14 +1800,6 @@ namespace config {
           logging::reconfigure_min_log_level(sunshine.min_log_level);
         }
 
-        // Persist snapshot exclusion devices to vibeshine_state.json so the display helper
-        // can read them directly without depending on IPC from Sunshine.
-        // This is done unconditionally to ensure the state file is always up-to-date.
-        statefile::save_snapshot_exclude_devices(video.dd.snapshot_exclude_devices);
-        // Persist the resolved config (including custom files and command-line overrides)
-        // so recovery at next logon does not require a live host/IPC connection.
-        statefile::save_display_restore_preference(video.dd.always_restore_from_golden);
-
         if (stream.fec_percentage != prev_fec_percentage) {
           live_fec_percentage = stream.fec_percentage;
         }
@@ -2383,29 +1820,14 @@ namespace config {
 
         // Detect if any DD settings changed
         const bool dd_config_changed = (prev_dd_config_opt != video.dd.configuration_option) ||
-                                       (prev_dd_resolution_opt != video.dd.resolution_option) ||
-                                       (prev_dd_refresh_rate_opt != video.dd.refresh_rate_option) ||
-                                       (prev_dd_hdr_opt != video.dd.hdr_option) ||
-                                       (prev_dd_hdr_req_override != video.dd.hdr_request_override) ||
-                                       (prev_dd_manual_resolution != video.dd.manual_resolution) ||
-                                       (prev_dd_manual_refresh_rate != video.dd.manual_refresh_rate) ||
-                                       (prev_dd_revert_delay != video.dd.config_revert_delay) ||
                                        (prev_dd_revert_on_disconnect != video.dd.config_revert_on_disconnect) ||
                                        (prev_dd_paused_virtual_display_timeout_secs != video.dd.paused_virtual_display_timeout_secs) ||
-                                       (prev_dd_use_sunshine_virtual_display_driver != video.dd.use_sunshine_virtual_display_driver) ||
-                                       (prev_dd_activate_virtual_display != video.dd.activate_virtual_display) ||
-                                       (prev_dd_virtual_display_scale_percent != video.dd.virtual_display_scale_percent) ||
-                                       (prev_dd_virtual_display_permanent_count != video.dd.virtual_display_permanent_count) ||
-                                       (prev_dd_virtual_display_permanent_count_configured != video.dd.virtual_display_permanent_count_configured) ||
-                                       (prev_virtual_display_outputs != video.dd.virtual_display_outputs) ||
-                                       (prev_dd_snapshot_exclude_devices != video.dd.snapshot_exclude_devices) ||
-                                       (prev_dd_dummy_plug != video.dd.wa.dummy_plug_hdr10);
+                                       (prev_dd_virtual_display_scale_percent != video.dd.virtual_display_scale_percent);
         return display_transition::state_t {dd_config_changed, runtime_overrides.empty(), dd_was_enabled, dd_disabled_now};
       };
       auto revert_after_configuration = [&](const display_transition::state_t &state) {
         stream::session::cleanup_reservation_t cleanup_reservation;
-        BOOST_LOG(info) << "Hot-apply: DD configuration changed with no active sessions; reverting cached display state.";
-        display_helper_integration::revert();
+        BOOST_LOG(info) << "Hot-apply: DD configuration changed with no active sessions.";
 
         if (state.allow_disabled_recovery()) {
           BOOST_LOG(info) << "Hot-apply: DD configuration changed to disabled.";

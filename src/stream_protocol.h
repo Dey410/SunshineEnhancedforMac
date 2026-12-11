@@ -45,8 +45,6 @@ namespace stream {
     std::size_t frame_header_bytes;
     int fec_percentage;
     int min_parity_shards;
-    // PyroWave may split critical and detail independently of RS capacity.
-    bool independent_fec_blocks = false;
   };
 
   struct video_pacing_reservation_t {

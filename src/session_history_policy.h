@@ -47,7 +47,7 @@ namespace session_history::policy {
   /**
    * @brief Sliding-window, VFR-aware fallback jitter estimator for aggregate ticks.
    * @details Used when per-frame capture-to-send transit timing is unavailable
-   *          (e.g. WebRTC sessions or captures without frame timestamps). Keeps
+   *          (e.g. captures without frame timestamps). Keeps
    *          a bounded sliding window of recent active ticks instead of an
    *          unbounded session-lifetime variance, and ignores low-FPS static
    *          screen intervals so idle stretches neither spike nor permanently

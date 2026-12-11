@@ -404,10 +404,7 @@ namespace {
     app.allow_client_commands = false;
     app.terminate_on_pause = true;
     app.scale_factor = 125;
-    app.lossless_scaling_target_fps = 119.88;
     app.steam_id = "123456";
-    app.lutris_id = "42";
-    app.playnite_id = "target-game";
     app.art_version = "target-art";
     app.id_aliases = {"old-target-id"};
     app.config_overrides = {{"output_name", "target-output"}};
@@ -420,8 +417,8 @@ namespace {
       published.state_cmds[0].elevated && published.idx == "target-index" && published.gamepad == "dualsense" &&
       published.virtual_display && published.virtual_display_primary && published.use_app_identity &&
       published.per_client_app_identity && !published.allow_client_commands && published.terminate_on_pause &&
-      published.scale_factor == 125 && published.lossless_scaling_target_fps == 119.88 &&
-      published.steam_id == "123456" && published.lutris_id == "42" && published.playnite_id == "target-game" &&
+      published.scale_factor == 125 &&
+      published.steam_id == "123456" &&
       published.art_version == "target-art" && published.id_aliases.at(0) == "old-target-id" &&
       published.config_overrides.at("output_name") == "target-output", "target catalog fields were lost");
     bool teardown_ran = false;

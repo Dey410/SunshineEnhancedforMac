@@ -1,7 +1,7 @@
 /** @file src/steam_sync_policy.h */
 #pragma once
 
-#include "config_playnite.h"
+#include "config_steam.h"
 #include "steam_integration.h"
 
 #include <nlohmann/json.hpp>

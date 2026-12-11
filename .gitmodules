@@ -6,10 +6,6 @@
 	path = third-party/googletest
 	url = https://github.com/google/googletest.git
 	branch = main
-[submodule "third-party/libdisplaydevice"]
-	path = third-party/libdisplaydevice
-	url = https://github.com/Nonary/libdisplaydevice.git
-	branch = display_rework_v2
 [submodule "third-party/nanors"]
 	path = third-party/nanors
 	url = https://github.com/sleepybishop/nanors.git

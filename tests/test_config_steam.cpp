@@ -32,15 +32,6 @@ TEST(SteamConfig, ParsesIndependentFlags) {
   EXPECT_TRUE(vars.empty());
 }
 
-TEST(SteamConfig, LinuxPolicyForcesSteamOn) {
-  config::steam_t value;
-  value.enabled = false;
-  value.auto_sync = false;
-  const auto result = config::normalize_steam_policy(value, true);
-  EXPECT_TRUE(result.enabled);
-  EXPECT_FALSE(result.auto_sync);
-}
-
 TEST(SteamConfig, ParsesExclusionsAndRemovalPolicy) {
   std::unordered_map<std::string, std::string> vars {
     {"steam_exclude_games", R"(["570",{"id":"730","name":"Counter-Strike 2"},{"name":"Legacy Name"}])"},

@@ -1,13 +1,17 @@
 /** @file src/config_steam.h */
 #pragma once
 
-#include "config_playnite.h"
 
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace config {
+  struct id_name_t {
+    std::string id;
+    std::string name;
+  };
+
   struct steam_t {
     bool enabled = false;
     bool auto_sync = false;
@@ -28,5 +32,4 @@ namespace config {
   // Parse provider settings without changing global state.
   steam_t parse_steam(std::unordered_map<std::string, std::string> &vars);
   void apply_steam(std::unordered_map<std::string, std::string> &vars);
-  steam_t normalize_steam_policy(steam_t value, bool linux_host);
 }  // namespace config

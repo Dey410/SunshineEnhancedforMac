@@ -6,10 +6,27 @@
 
 #include "config.h"
 #include "legacy_generated_app_identities.h"
-#include "platform/windows/virtual_display_policy.h"
+
+#include <string_view>
 
 namespace proc::display_policy {
   using preparation_e = config::video_t::dd_t::config_option_e;
+
+  /**
+   * @brief Whether an output name selects the virtual display rather than a physical one.
+   * @details Matches the shared driver token and its legacy SudoVDA alias, ignoring ASCII case.
+   */
+  constexpr bool is_virtual_display_selection(const std::string_view value) noexcept {
+    const auto equals_ci = [value](const std::string_view token) {
+      if (value.size() != token.size()) return false;
+      for (std::size_t i = 0; i < value.size(); ++i) {
+        const auto c = value[i] >= 'A' && value[i] <= 'Z' ? char(value[i] - 'A' + 'a') : value[i];
+        if (c != token[i]) return false;
+      }
+      return true;
+    };
+    return equals_ci("sunshine:virtual_display") || equals_ci("sunshine:sudovda_virtual_display");
+  }
 
   // Selecting the desktop applet is an explicit virtual target selection,
   // including when the client's usual game preference is a physical display.
@@ -26,25 +43,6 @@ namespace proc::display_policy {
         (video.dd.configuration_option == preparation_e::disabled || video.dd.configuration_option == preparation_e::verify_only)) {
       session.dd_config_option_override = preparation_e::ensure_active;
     }
-  }
-
-  // Launch/resume never fail because this screen is missing: the stream starts
-  // on the existing display, and the client receives this warning code together
-  // with the fallback text below as its message.
-  inline constexpr std::string_view virtual_display_unavailable_warning = "virtual_display_unavailable";
-
-  /**
-   * @brief Describe a built-in Virtual Display stream that starts without its own screen.
-   * @return Text for the host log and the client warning, or empty when the app is not the
-   *         built-in desktop or its screen exists.
-   */
-  inline std::string builtin_virtual_display_fallback(const std::string_view app_uuid, const bool created, const config::video_t &video) {
-    if (app_uuid != VIRTUAL_DISPLAY_UUID || created) return {};
-    // Creation also fails while another stream is ending or a display restore
-    // is running, so do not present a driver repair as the only cause.
-    return video.dd.use_sunshine_virtual_display_driver ?
-      "Virtual Display could not create a virtual screen with the Sunshine Enhanced display driver; streaming the existing display instead. Wait for any other stream or display restore to finish, then launch it again. If it keeps happening, repair the driver." :
-      "Virtual Display could not create a virtual screen with the SudoVDA driver; streaming the existing display instead. Wait for any other stream or display restore to finish, then launch it again. If it keeps happening, check that SudoVDA is installed or select the Sunshine Enhanced display driver.";
   }
 
   /**
@@ -84,7 +82,7 @@ namespace proc::display_policy {
       if (first == std::string_view::npos) return false;
       output = output.substr(first, output.find_last_not_of(" \t\r\n") - first + 1);
       // Both host drivers share this token; SudoVDA also accepts its legacy alias.
-      return VDISPLAY::policy::is_virtual_display_selection(output, true);
+      return is_virtual_display_selection(output);
     }
     if (session.virtual_display_mode_override &&
         *session.virtual_display_mode_override == config::video_t::virtual_display_mode_e::disabled) {
@@ -133,32 +131,4 @@ namespace proc::display_policy {
     return {explicit_preparation, false};
   }
 
-  /**
-   * @brief Apply virtual-only preparation after a virtual target is known.
-   * @param inherited Effective global preparation.
-   * @param session Resolved session policy and current target state.
-   * @param virtual_display_intended Whether this is the initial virtual creation request.
-   * @param honor_windows_layout Whether an inherited VerifyOnly permits the Windows layout.
-   * @return Effective preparation, preserving physical fallback and explicit preparation.
-   */
-  template <class Session>
-  preparation_e effective_preparation(
-    const preparation_e inherited,
-    const Session &session,
-    const bool virtual_display_intended = false,
-    const bool honor_windows_layout = false
-  ) {
-    const auto option = session.dd_config_option_override.value_or(inherited);
-    if (!session.virtual_display && !virtual_display_intended) {
-      return option;
-    }
-    const bool inherited_windows_preparation = honor_windows_layout && !session.dd_config_option_override;
-    if ((option == preparation_e::verify_only &&
-         (session.virtual_display_preparation_override || inherited_windows_preparation)) ||
-        (option == preparation_e::disabled && inherited_windows_preparation && session.virtual_display_preparation_override)) {
-      // The virtual layout chooses EnsureActive/Primary/OnlyDisplay downstream.
-      return preparation_e::ensure_active;
-    }
-    return option;
-  }
 }  // namespace proc::display_policy

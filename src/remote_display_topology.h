@@ -69,7 +69,7 @@ namespace remote_display_topology {
     // The output is accepted only after this exact client identity has both the
     // requested mode and a capture-enumerated DXGI name.  Passing the mode here
     // prevents a callback from treating a GUID/device-id lookup as readiness.
-    std::function<std::optional<std::string>(const std::string &client_uuid, const mode_t &mode)> exact_target_has_current_mode_and_dxgi;
+    std::function<std::optional<std::string>(const std::string &client_uuid, const mode_t &mode)> exact_target_has_current_mode;
     std::function<bool(const std::string &client_uuid)> remove_owned_display;
     // Total supported client identities, including retained normal/monitor owners.
     // Linux reports only provisioned managed outputs, never a desired pool size.

@@ -32,7 +32,6 @@
 
 // local includes
 #include "src/config.h"
-#include "src/display_device.h"
 #include "src/input.h"
 #include "src/logging.h"
 #include "src/platform/common.h"

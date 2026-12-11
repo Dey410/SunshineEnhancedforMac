@@ -160,14 +160,4 @@ namespace audio {
     });
   }
 
-  void join_webrtc_capture(std::shared_ptr<void> &hold, std::thread &audio, const std::function<void()> &after_join) {
-    join_capture_and_release(hold, [&] {
-      if (audio.joinable()) {
-        audio.join();
-      }
-      if (after_join) {
-        after_join();
-      }
-    });
-  }
 }  // namespace audio

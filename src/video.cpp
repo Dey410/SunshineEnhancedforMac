@@ -38,20 +38,17 @@ extern "C" {
 #include "cbs.h"
 #include "capture_recovery.h"
 #include "config.h"
-#include "display_device.h"
 #include "globals.h"
 #include "input.h"
 #include "input_geometry_policy.h"
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
-#include "pyrowave_host.h"
 #include "sync.h"
 #include "video.h"
 #include "video_framerate_policy.h"
 #include "video_encoder_probe_policy.h"
 #include "video_policy.h"
-#include "webrtc_stream.h"
 
 #include "src/platform/macos/misc.h"
 
@@ -220,10 +217,10 @@ namespace video {
                                         safe::signal_t *shutdown = nullptr) {
       (void) materialize_capture_output;
       (void) shutdown;
-      const auto active_output = display_device::map_output_name(config::get_active_output_name());
+      const auto active_output = config::get_active_output_name();
       return probe_target_t {
         .display_name =
-          !active_output.empty() && display_device::output_is_active(active_output) ?
+          !active_output.empty() ?
             active_output :
             std::string {},
         .adapter_identity = probe_adapter_identity_t {
@@ -242,8 +239,7 @@ namespace video {
       // excluded: neither changes the selected GPU's codec capability.
       oss << "encoder=" << config::video.encoder
           << "|hevc=" << config::video.hevc_mode
-          << "|av1=" << config::video.av1_mode
-          << "|pyrowave=" << (config::video.pyrowave ? 1 : 0);
+          << "|av1=" << config::video.av1_mode;
       const auto adapter_identity = probe_target ?
                                       probe_target->adapter_identity :
                                       resolve_probe_target(false, shutdown).adapter_identity;
@@ -745,12 +741,6 @@ namespace video {
     bool force_idr = false;
   };
 
-  struct rtx_hdr_metadata_refresh_state_t {
-    std::uint32_t observed_generation {0};
-    int pending_peak_nits {0};
-    std::chrono::steady_clock::time_point stable_since {};
-  };
-
   struct sync_session_ctx_t {
     safe::signal_t *join_event;
     safe::mail_raw_t::event_t<bool> shutdown_event;
@@ -765,7 +755,6 @@ namespace video {
     void *channel_data;
     // Last HDR info raised to this session's client, used to suppress duplicates on reinit.
     std::optional<hdr_info_raw_t> last_hdr_info;
-    rtx_hdr_metadata_refresh_state_t rtx_hdr_metadata_refresh;
   };
 
   struct sync_session_t {
@@ -1003,7 +992,6 @@ namespace video {
   static encoder_t *chosen_encoder;
   int active_hevc_mode;
   int active_av1_mode;
-  std::atomic_int active_pyrowave_mode {0};
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
   std::atomic<std::int64_t> last_negative_hdr_advertisement_probe_ns {0};
@@ -1167,7 +1155,7 @@ namespace video {
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto runtime_output_override = config::runtime_output_name_override();
     const bool has_runtime_output_override = runtime_output_override.has_value();
-    const auto output_name = display_device::map_output_name(config::get_active_output_name());
+    const auto output_name = config::get_active_output_name();
     std::string current_display_name;
     auto names_match = [](const std::string &lhs, const std::string &rhs) {
       return boost::iequals(lhs, rhs);
@@ -1210,7 +1198,7 @@ namespace video {
     }
 
     if (current_display_name.empty()) {
-      current_display_name = display_device::map_output_name(config::video.output_name);
+      current_display_name = config::video.output_name;
     }
 
     // If we had a name previously, let's try to find it in the new list
@@ -1378,7 +1366,6 @@ namespace video {
         return;
       }
 
-      if (capture_config.capture_target_valid && !capture_config.capture_target_valid()) return;
       if (private_capture.output) {
         disp = private_capture.open(encoder.platform_formats->dev_type, capture_config, display_names, display_p,
                                     *switch_display_event, switch_display_generation, display_retry_failures);
@@ -1734,7 +1721,6 @@ namespace video {
               disp.reset();
 
               // Refresh display names since a display removal might have caused the reinitialization
-              if (capture_ctxs.front().config.capture_target_valid && !capture_ctxs.front().config.capture_target_valid()) return;
               if (private_capture.output) {
                 disp = private_capture.open(encoder.platform_formats->dev_type, producer_config, display_names, display_p,
                                             *switch_display_event, switch_display_generation, display_retry_failures);
@@ -1885,9 +1871,6 @@ namespace video {
 
       packet->replacements = &session.replacements;
       packet->channel_data = channel_data;
-      if (webrtc_stream::has_active_sessions()) {
-        webrtc_stream::submit_video_packet(*packet);
-      }
       packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
       packets->raise(std::move(packet));
     }
@@ -1915,9 +1898,6 @@ namespace video {
     packet->frame_timestamp = frame_timestamp;
     packet->capture_timestamp = capture_timestamp ? capture_timestamp : frame_timestamp;
     packet->host_processing_timestamp = host_processing_timestamp;
-    if (webrtc_stream::has_active_sessions()) {
-      webrtc_stream::submit_video_packet(*packet);
-    }
     packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
     packets->raise(std::move(packet));
 
@@ -2422,8 +2402,7 @@ namespace video {
     hdr_info_t pending_hdr_info,
     void *channel_data,
     initialization_cancel_t initialization_cancelled,
-    std::optional<hdr_info_raw_t> &last_hdr_info,
-    rtx_hdr_metadata_refresh_state_t &rtx_hdr_metadata_refresh
+    std::optional<hdr_info_raw_t> &last_hdr_info
   ) {
     const encoder_t *session_encoder = &encoder;
     const int effective_encoding_framerate_milli_fps = framerate_policy::effective_encoding_framerate_milli_fps(
@@ -2894,7 +2873,6 @@ namespace video {
 
     if (result) {
       result->colorspace = colorspace;
-      result->rtx_hdr_active = config.rtx_hdr_active;
 
       // Resolve the stream's HDR metadata once, here, so every consumer (control-channel
       // HDR mode message, mastering-display SEI) reports the same values. Never query the
@@ -3024,7 +3002,6 @@ namespace video {
         return encode_e::ok;
       }
       // Refresh display names since a display removal might have caused the reinitialization
-      if (synced_session_ctxs.front()->config.capture_target_valid && !synced_session_ctxs.front()->config.capture_target_valid()) return encode_e::error;
       if (private_capture.output) {
         disp = private_capture.open(encoder.platform_formats->dev_type, synced_session_ctxs.front()->config, display_names, display_p,
                                     *switch_display_event, switch_display_generation, display_retry_failures);
@@ -3344,192 +3321,6 @@ namespace video {
            ) == encode_e::reinit) {}
   }
 
-  /**
-   * @brief Stream colorspace and HDR info for a PyroWave session.
-   *
-   * Shares the source state and metadata lifetime of codec streams.
-   * Synthesized HDR uses SDR capture and session-owned HDR10 metadata.
-   */
-  sunshine_colorspace_t pyrowave_session_colorspace(platf::display_t &disp, const config_t &config, hdr_info_t &hdr_info) {
-    const bool display_is_hdr = disp.is_hdr();
-    bool hdr_display = display_is_hdr || config.rtx_hdr_active;
-
-    const auto colorspace = colorspace_from_client_config(config, hdr_display);
-
-    hdr_info = std::make_unique<hdr_info_raw_t>(false);
-    if (colorspace_is_hdr(colorspace)) {
-      SS_HDR_METADATA metadata {};
-      if (display_is_hdr && disp.get_hdr_metadata(metadata)) {
-        hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
-      } else {
-        BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
-      }
-    }
-
-    const auto color_coding = colorspace.colorspace == colorspace_e::bt2020    ? "HDR (Rec. 2020 + SMPTE 2084 PQ)" :
-                              colorspace.colorspace == colorspace_e::rec601    ? "SDR (Rec. 601)" :
-                              colorspace.colorspace == colorspace_e::rec709    ? "SDR (Rec. 709)" :
-                              colorspace.colorspace == colorspace_e::bt2020sdr ? "SDR (Rec. 2020)" :
-                                                                                 "unknown";
-    BOOST_LOG(info) << "Creating encoder [pyrowave]";
-    BOOST_LOG(info) << "Color coding: " << color_coding;
-    BOOST_LOG(info) << "Color depth: " << colorspace.bit_depth << "-bit";
-    BOOST_LOG(info) << "Color range: " << (colorspace.full_range ? "JPEG" : "MPEG");
-    return colorspace;
-  }
-
-  /**
-   * @brief Encode loop of a PyroWave session (docs/pyrowave-protocol.md).
-   *
-   * PyroWave bypasses encoder_t: every frame is intra-coded, so IDR requests and
-   * reference frame invalidation need no action, and a bitrate change only moves the
-   * per-frame byte budget. When no new capture arrives within the minimum-FPS
-   * interval (by default a fifth of the stream rate), the last image is encoded again.
-   *
-   * @return true when the capture side is reinitializing and the session should
-   *         continue with the new display; false when the stream is over or the
-   *         encoder failed.
-   */
-  bool encode_run_pyrowave(
-    int &frame_nr,
-    safe::mail_t mail,
-    img_event_t images,
-    config_t &config,
-    int maximum_wire_kbps,
-    int audio_control_reserve_kbps,
-    std::shared_ptr<platf::display_t> disp,
-    const sunshine_colorspace_t &colorspace,
-    safe::signal_t &reinit_event,
-    void *channel_data,
-    hdr_info_t pending_hdr_info,
-    std::optional<hdr_info_raw_t> &last_hdr_info
-  ) {
-    pyrowave::host::session_params_t params;
-    params.width = config.width;
-    params.height = config.height;
-    params.yuv444 = config.chromaSamplingType == 1;
-    params.colorspace = colorspace;
-    params.rtx_hdr = config.rtx_hdr_active;
-    params.framerate = config.framerate;
-    params.bitrate_kbps = config.bitrate;
-    params.framing = config.pyrowave_framing;
-    params.packetsize = config.packetsize;
-    params.frame_header_bytes = config.pyrowave_frame_header_bytes;
-    params.critical_fec_percentage = config::stream.pyrowave_critical_fec_percentage;
-    params.min_parity_shards = config.pyrowave_min_parity_shards;
-    params.critical_fec = params.critical_fec_percentage > 0;
-
-    auto encoder = pyrowave::host::make_encoder(params, disp);
-    if (!encoder) {
-      BOOST_LOG(error) << "PyroWave: could not create the encoder for "sv << config.width << 'x' << config.height;
-      return false;
-    }
-    // Serialize GPU device destruction with the other encoders' teardown.
-    auto destroy_encoder = util::fail_guard([&encoder]() {
-      std::lock_guard lg {encode_session_teardown_mutex};
-      encoder.reset();
-    });
-
-    // Independent frames recover from packet loss on the next submission. Default
-    // to the negotiated cadence. With record FEC, image size stays bounded by
-    // that cadence's allowance and slower submissions leave room for parity.
-    const double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ?
-                                        std::min(config::video.minimum_fps_target, double(config.framerate)) :
-                                        double(config.framerate);
-    const std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
-
-    auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    auto idr_events = mail->event<bool>(mail::idr);
-    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
-    auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-    auto bitrate_events = mail->event<int>(mail::dynamic_bitrate);
-
-    // Encoded until the first capture arrives, so the client sees the stream come up.
-    std::shared_ptr<platf::img_t> last_img = disp->alloc_img();
-    if (!last_img || disp->dummy_img(last_img.get())) {
-      BOOST_LOG(error) << "PyroWave: could not allocate the initial frame"sv;
-      return false;
-    }
-
-    std::vector<std::uint8_t> frame;
-    std::size_t critical_bytes = 0;
-    pyrowave::policy::detail_fec_controller_t detail_fec_controller(config.framerate);
-    while (true) {
-      raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-      // Capture can change before the first encoded packet too.
-      const bool reinit_pending = reinit_event.peek();
-      if (shutdown_event->peek() || !images->running() || reinit_pending) {
-        return reinit_pending && !shutdown_event->peek() && images->running();
-      }
-
-      std::optional<int> latest_bitrate;
-      while (bitrate_events->peek()) {
-        if (auto new_bitrate = bitrate_events->pop(0ms)) {
-          latest_bitrate = *new_bitrate;
-        }
-      }
-      if (latest_bitrate) {
-        config.client_requested_bitrate = std::clamp(*latest_bitrate, 0, maximum_wire_kbps);
-        config.bitrate = std::max(0, config.client_requested_bitrate - audio_control_reserve_kbps);
-        encoder->set_bitrate(config.bitrate);
-      }
-      if (idr_events->peek()) idr_events->pop();
-      if (invalidate_ref_frames_events->peek()) invalidate_ref_frames_events->pop();
-
-
-      std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-      std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-      if (auto img = images->pop(max_frametime)) {
-        if (!is_placeholder_capture_image(*img)) {
-          frame_timestamp = img->frame_timestamp;
-          host_processing_timestamp = img->host_processing_timestamp;
-        }
-        last_img = std::move(img);
-      } else if (!images->running()) {
-        return false;
-      }
-      raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-
-      const auto submitted_at = std::chrono::steady_clock::now();
-      encoder->on_frame(submitted_at);
-      const int result = encoder->encode(*last_img, frame, critical_bytes);
-      if (result < 0) {
-        BOOST_LOG(error) << "PyroWave: encoding failed; ending the video stream"sv;
-        return false;
-      }
-      if (result > 0) {
-        continue;
-      }
-
-      if (pending_hdr_info) raise_hdr_info_if_changed(hdr_event, last_hdr_info, std::move(pending_hdr_info));
-      // Every PyroWave frame is intra-coded; refreshed metadata precedes it.
-
-      const auto detail_fec = params.critical_fec && params.framing == pyrowave::policy::framing_e::records ?
-                                detail_fec_controller.observe(frame, submitted_at, config.bitrate) :
-                                pyrowave::policy::detail_fec_t {};
-      auto packet = std::make_unique<packet_raw_generic>(std::move(frame), frame_nr++, true);
-      frame = {};
-      packet->channel_data = channel_data;
-      packet->pyrowave_critical_bytes = critical_bytes;
-      packet->pyrowave_detail_fec_percentage = detail_fec.percentage;
-      packet->pyrowave_frame_wire_budget = detail_fec.frame_wire_budget;
-      packet->frame_timestamp = frame_timestamp;
-      packet->host_processing_timestamp = host_processing_timestamp;
-      packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
-      // Replace this session's pending frame when sending falls behind, without
-      // discarding frames belonging to other sessions.
-      packets->raise_latest(std::move(packet), [channel_data](const packet_t &pending) {
-        return pending->channel_data == channel_data;
-      });
-
-      // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
-      // This is useful for KVM switch scenarios where mouse may disappear during streaming
-      platf::enable_mouse_keys();
-    }
-  }
-
   void capture_async(
     safe::mail_t mail,
     config_t &config,
@@ -3562,12 +3353,6 @@ namespace video {
       return;
     }
 
-    // Retain the link ceiling and original overhead across encoder reinitialization.
-    const int initial_wire_kbps = config.client_requested_bitrate > 0 ? config.client_requested_bitrate : config.bitrate;
-    const int audio_control_reserve_kbps = std::max(0, initial_wire_kbps - config.bitrate);
-    const int maximum_wire_kbps = config.pyrowave_link_bitrate_limit_kbps > 0 ?
-                                  config.pyrowave_link_bitrate_limit_kbps : std::numeric_limits<int>::max();
-
     if (!source_ctx.capture_ctx_queue->running()) {
       return;
     }
@@ -3576,7 +3361,6 @@ namespace video {
 
     // Suppress duplicate client HDR messages across capture reinitialization.
     std::optional<hdr_info_raw_t> last_hdr_info;
-    rtx_hdr_metadata_refresh_state_t rtx_hdr_metadata_refresh;
 
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
 
@@ -3601,20 +3385,6 @@ namespace video {
         }
 
         display = source_ctx.display_wp->lock();
-      }
-
-      if (config.videoFormat == 3) {
-        hdr_info_t hdr_info;
-        const auto colorspace = pyrowave_session_colorspace(*display, config, hdr_info);
-
-        // absolute mouse coordinates require that the dimensions of the screen are known
-        publish_touch_port(touch_port_event, make_port(display.get(), config));
-        if (!encode_run_pyrowave(frame_nr, mail, images, config, maximum_wire_kbps, audio_control_reserve_kbps,
-                                display, colorspace, source_ctx.reinit_event, channel_data, std::move(hdr_info), last_hdr_info)) {
-          // Shutdown, or an encoder failure: end the session either way.
-          return;
-        }
-        continue;
       }
 
       auto *enc_ptr = chosen_encoder;
@@ -3661,8 +3431,7 @@ namespace video {
         std::move(pending_hdr_info),
         channel_data,
         initialization_cancelled,
-        last_hdr_info,
-        rtx_hdr_metadata_refresh
+        last_hdr_info
       );
       if (encode_result == encode_run_result_e::initialization_failed) {
         continue;
@@ -3685,9 +3454,7 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
-    // PyroWave sessions always run on the async path (see encode_run_pyrowave).
-    if ((encoder->flags & PARALLEL_ENCODING) || config.capture_source != capture_source_e::active_output ||
-        config.videoFormat == 3) {
+    if ((encoder->flags & PARALLEL_ENCODING) || config.capture_source != capture_source_e::active_output) {
       capture_async(std::move(mail), config, channel_data);
     } else {
       safe::signal_t join_event;
@@ -4166,19 +3933,6 @@ namespace video {
     return true;
   }
 
-  /**
-   * @brief Check whether PyroWave can encode on the capture adapter.
-   * @return The active_pyrowave_mode for this probe: 2 when available, else 1.
-   */
-  int probe_pyrowave(const std::optional<platf::adapter_id_t> &adapter) {
-    if (!config::video.pyrowave) {
-      BOOST_LOG(info) << "PyroWave is disabled by configuration"sv;
-      return 1;
-    }
-    (void) adapter;
-    return 1;
-  }
-
   static std::optional<int> probe_encoders_impl(safe::signal_t *shutdown) {
     const auto cancelled = [shutdown]() { return shutdown && shutdown->peek(); };
     std::unique_lock lock(encoder_probe_mutex, std::defer_lock);
@@ -4459,11 +4213,6 @@ namespace video {
       av1_mode = flags.av1[encoder_t::PASSED] ? (flags.av1[encoder_t::DYNAMIC_RANGE] ? 3 : 2) : 1;
     }
 
-    // PyroWave does not use the selected encoder, only the capture adapter it validated on.
-    if (cancelled()) {
-      return std::nullopt;
-    }
-    const int pyrowave_mode = probe_pyrowave(successful_probe_adapter ? successful_probe_adapter : required_adapter);
     if (cancelled()) {
       return std::nullopt;
     }
@@ -4477,7 +4226,6 @@ namespace video {
     const advertised_encoder_capabilities_t successful_capabilities {
       .hevc_mode = hevc_mode,
       .av1_mode = av1_mode,
-      .pyrowave_mode = pyrowave_mode,
       .yuv444_for_codec = yuv444_for_codec,
     };
     if (cancelled()) {
@@ -4502,7 +4250,6 @@ namespace video {
     // so concurrent capture threads never observe a null chosen_encoder.
     active_hevc_mode = hevc_mode;
     active_av1_mode = av1_mode;
-    active_pyrowave_mode = pyrowave_mode;
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
     last_encoder_probe_supported_yuv444_for_codec = yuv444_for_codec;
     chosen_encoder = new_encoder;
@@ -4559,14 +4306,6 @@ namespace video {
 
   platf::mem_type_e map_base_dev_type(AVHWDeviceType type) {
     switch (type) {
-      case AV_HWDEVICE_TYPE_D3D11VA:
-        return platf::mem_type_e::dxgi;
-      case AV_HWDEVICE_TYPE_VAAPI:
-        return platf::mem_type_e::vaapi;
-      case AV_HWDEVICE_TYPE_CUDA:
-        return platf::mem_type_e::cuda;
-      case AV_HWDEVICE_TYPE_VULKAN:
-        return platf::mem_type_e::vulkan;
       case AV_HWDEVICE_TYPE_NONE:
         return platf::mem_type_e::system;
       case AV_HWDEVICE_TYPE_VIDEOTOOLBOX:

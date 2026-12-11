@@ -9,7 +9,6 @@ TEST(ShutdownPhase, EveryPublishedPhaseHasAStableDiagnosticName) {
 
   const std::array phases {
     std::pair {phase_e::early_exit_cleanup, "early-exit-cleanup"},
-    std::pair {phase_e::pyrowave_host_shutdown, "pyrowave-host-shutdown"},
     std::pair {phase_e::waiting_for_shutdown_event, "waiting-for-shutdown-event"},
     std::pair {phase_e::linux_private_display_preserve, "linux-private-display-preserve"},
     std::pair {phase_e::termination_signal_monitor_stop, "termination-signal-monitor-stop"},
@@ -27,7 +26,6 @@ TEST(ShutdownPhase, EveryPublishedPhaseHasAStableDiagnosticName) {
     std::pair {phase_e::http_thread_join, "http-thread-join"},
     std::pair {phase_e::config_thread_join, "config-thread-join"},
     std::pair {phase_e::rtsp_thread_join, "rtsp-thread-join"},
-    std::pair {phase_e::lutris_autosync_stop, "lutris-autosync-stop"},
     std::pair {phase_e::steam_autosync_stop, "steam-autosync-stop"},
     std::pair {phase_e::display_helper_watchdog_stop, "display-helper-watchdog-stop"},
     std::pair {phase_e::retained_display_cleanup, "retained-display-cleanup"},

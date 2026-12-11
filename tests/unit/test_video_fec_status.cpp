@@ -86,7 +86,7 @@ TEST(VideoFecStatus, ShardLimitAppliesOnlyWithParity) {
   // 200 data + 100% parity exceeds one Reed-Solomon block.
   EXPECT_FALSE(parse_fec_status(report(1, 200, 200, 200, 200, 100, 0, 1)));
   EXPECT_TRUE(parse_fec_status(report(1, 127, 127, 127, 127, 100, 0, 1)));
-  // Without FEC the block may be larger, and a PyroWave percentage may exceed 100.
+  // Without FEC the block may be larger than one Reed-Solomon block.
   EXPECT_TRUE(parse_fec_status(report(1, 1000, 0, 1000, 0, 0, 0, 1)));
   EXPECT_FALSE(parse_fec_status(report(1, 1000, 100, 1000, 100, 10, 0, 1)));
 }

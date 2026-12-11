@@ -1,7 +1,7 @@
 /** @file src/steam_artwork.cpp */
 #include "file_clock.h"
 #include "steam_artwork.h"
-#include "provider_scan_protocol.h"
+#include "steam_integration.h"
 
 #include <algorithm>
 #include <array>

@@ -46,8 +46,6 @@ namespace stream {
         return "HEVC";
       case 2:
         return "AV1";
-      case 3:
-        return "PyroWave";
       default:
         return "Unknown";
     }
@@ -72,13 +70,6 @@ namespace stream {
     std::optional<int> gcmap;
     bool gcpersist = false;
     input::guide_button_config_t guide_button;
-    bool gen1_framegen_fix;
-    bool gen2_framegen_fix;
-    bool frame_generation_enabled;
-    bool lossless_scaling_framegen;
-    std::string frame_generation_provider;
-    std::optional<double> lossless_scaling_target_fps;
-    std::optional<int> lossless_scaling_rtss_limit;
   };
 
   namespace session {
@@ -100,7 +91,6 @@ namespace stream {
 
     struct shared_runtime_finalize_context_t {
       bool ignore_current_rtsp_teardown {false};
-      bool ignore_current_webrtc_teardown {false};
       bool apply_deferred_config {true};
       bool force_display_revert_when_idle {false};
       std::optional<std::array<std::uint8_t, 16>> virtual_display_guid_bytes;
@@ -196,14 +186,14 @@ namespace stream {
   bitrate_update_t set_bitrate_for_sessions(const std::string &client_uuid, int bitrate_kbps);
 
   /**
-   * @brief Apply a new standard FEC percentage to active non-PyroWave streaming sessions at runtime.
+   * @brief Apply a new standard FEC percentage to active streaming sessions at runtime.
    * @param fec_percentage FEC parity percentage in [0, 255]; 0 disables standard FEC.
    * @return The number of active sessions updated.
    */
   int set_fec_percentage_for_sessions(int fec_percentage);
 
   /**
-   * @brief Enable or disable loss-responsive adaptive packet pacing on active non-PyroWave sessions.
+   * @brief Enable or disable loss-responsive adaptive packet pacing on active sessions.
    * @param enabled Whether adaptive pacing should be active.
    * @return The number of active sessions updated.
    */

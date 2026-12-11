@@ -421,13 +421,7 @@ namespace pairing_recovery {
       // Recover metadata without restoring older authorizations. Keep explicit
       // empty token containers so migration cannot repopulate them from pairing state.
       json recovered = {{"api_tokens", json::array()}, {"session_tokens", json::array()}};
-      for (const auto key : {
-             "app_id_aliases", "client_last_seen", "crashdump_dismissal",
-             "display_helper_engine", "display_restore_prefer_golden",
-             "last_notified_version", "linux_display_topology", "notified_versions",
-             "shared_virtual_display_guid", "snapshot_exclude_devices", "virtual_display_devices",
-             "virtual_display_guid", "virtual_display_placements", "virtual_display_scales"
-           }) {
+      for (const auto key : {"app_id_aliases", "last_notified_version", "notified_versions"}) {
         if (const auto value = root.find(key); value != root.end()) {
           recovered[key] = *value;
         }

@@ -145,7 +145,7 @@ namespace host_stream_control {
     return true;
   }
 
-  // Shared by the actual WebRTC route adapter and NVHTTP single-flight adapter.
+  // Shared by the blocking API stream-start route adapter and NVHTTP single-flight adapter.
   // Rejection must write the protocol response without entering startup code.
   template<class Submit, class Task, class Reject>
   void submit_start(ticket_t ticket, Submit &&submit, Task &&task, Reject &&reject) {

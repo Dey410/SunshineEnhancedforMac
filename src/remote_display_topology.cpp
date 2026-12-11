@@ -297,13 +297,13 @@ namespace remote_display_topology {
   }
   bool coordinator_t::generic_virtual_display_cleanup_allowed() const {
     std::lock_guard lock(mutex_);
-    return !display_target::leases().protected_output() && std::none_of(clients_.begin(), clients_.end(), [](const auto &entry) {
+    return std::none_of(clients_.begin(), clients_.end(), [](const auto &entry) {
       return entry.second.normal_game || entry.second.remote_monitor;
     });
   }
   bool coordinator_t::physical_display_restore_allowed() const {
     std::lock_guard lock(mutex_);
-    return !display_target::leases().protected_output() && std::none_of(clients_.begin(), clients_.end(), [](const auto &entry) {
+    return std::none_of(clients_.begin(), clients_.end(), [](const auto &entry) {
       const auto &state = entry.second;
       return state.remote_monitor || !state.normal_capture_references.empty();
     });
@@ -393,7 +393,7 @@ namespace remote_display_topology {
   }
 
   bool coordinator_t::display_mutation_deferred_locked() const {
-    return display_target::leases().protected_output() || shutdown_pending_ || std::any_of(clients_.begin(), clients_.end(), [](const auto &entry) {
+    return shutdown_pending_ || std::any_of(clients_.begin(), clients_.end(), [](const auto &entry) {
       return entry.second.normal_release_pending && !entry.second.normal_capture_references.empty();
     });
   }
@@ -401,7 +401,6 @@ namespace remote_display_topology {
   void coordinator_t::finalize_shutdown_locked() {
     auto target_mutation = display_target::leases().begin_mutation();
     if (!target_mutation) return ;
-    if (display_target::leases().protected_output()) { shutdown_pending_ = true; return; }
     std::vector<std::string> managed_ids;
     for (const auto &[uuid, state] : clients_) {
       if (state.normal_game || state.remote_monitor) managed_ids.push_back(uuid);
@@ -592,7 +591,6 @@ namespace remote_display_topology {
 
   void coordinator_t::complete_restored_normal_game_cleanup() {
     std::lock_guard lock(mutex_);
-    if (display_target::leases().protected_output()) return;
     std::erase_if(clients_, [](const auto &entry) {
       const auto &state = entry.second;
       return state.normal_game && state.normal_release_pending &&
@@ -703,7 +701,7 @@ namespace remote_display_topology {
   }
 
   activation_result_t coordinator_t::activate_locked(const std::string &client_uuid, client_state_t &state) {
-    if (!callbacks_.create_or_reclaim || !callbacks_.apply_composed_topology || !callbacks_.exact_target_has_current_mode_and_dxgi) {
+    if (!callbacks_.create_or_reclaim || !callbacks_.apply_composed_topology || !callbacks_.exact_target_has_current_mode) {
       state.lifecycle = lifecycle_e::retryable;
       state.warning = "Remote Monitor runtime wiring is unavailable; ownership was retained for Resume.";
       return {true, false, state.warning};
@@ -784,7 +782,7 @@ namespace remote_display_topology {
       return {true, false, state.warning};
     }
     if (!warnings.empty()) state.warning = warnings.front();
-    const auto exact_output = callbacks_.exact_target_has_current_mode_and_dxgi(client_uuid, state.effective_mode);
+    const auto exact_output = callbacks_.exact_target_has_current_mode(client_uuid, state.effective_mode);
     if (!exact_output || exact_output->empty()) {
       if (shared_capture) {
         state.deferred_monitor_reconfiguration = true;

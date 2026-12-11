@@ -30,12 +30,6 @@
 *.exe
 *.out
 *.app
-!src_assets/windows/drivers/sunshine/*.dll
-!src_assets/windows/drivers/sunshine/*.exe
-!src_assets/windows/drivers/vhf-gamepad/driver/*.dll
-!src_assets/windows/drivers/vhf-gamepad/driver/*.cat
-!src_assets/windows/drivers/vhf-gamepad/tools/*.exe
-/src_assets/windows/drivers/vhf-gamepad/release-lock.json
 
 # JetBrains IDE
 .idea/
@@ -47,11 +41,6 @@
 build/
 cmake-*/
 docs/doxyconfig*
-
-# Node package installs
-node_modules/
-package-lock.json
-!src_assets/common/assets/web/package-lock.json
 
 # Translations
 *.mo
@@ -65,7 +54,6 @@ package-lock.json
 venv/
 _codeql_detected_source_root
 
-build-msvc
 .cache/
 
 # Local-only Copilot instructions (not committed)

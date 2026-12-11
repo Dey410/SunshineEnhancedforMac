@@ -49,8 +49,6 @@
 #include "config_virtual_display_layout.h"
 #include "confighttp.h"
 #include "host_stream_control.h"
-#include "display_device.h"
-#include "display_helper_integration.h"
 #include "file_handler.h"
 #include "globals.h"
 #include "hardware_metrics.h"
@@ -70,8 +68,6 @@
 #include "remote_session.h"
 #include "remote_display_topology.h"
 #include "platform/common.h"
-#include "pyrowave_protocol.h"
-#include "pyrowave_udp_probe.h"
 #include "state_storage.h"
 #include "paired_state_policy.h"
 #include "state_storage_policy.h"
@@ -89,7 +85,6 @@
 #include "stream.h"
 #include "system_tray.h"
 #include "video.h"
-#include "webrtc_stream.h"
 #include "zwpad.h"
 
 using namespace std::literals;
@@ -190,7 +185,7 @@ namespace nvhttp {
         result.owner.retryable = state.retryable;
         if (!state.output.empty()) result.owner.output = state.output;
         const auto &profile = caller_owner->monitor_profile;
-        result.owner.builtin_monitor = profile && !profile->target &&
+        result.owner.builtin_monitor = profile &&
                                        remote_session::identify(0, profile->uuid) == remote_session::control_e::monitor;
       }
       return result;
@@ -236,10 +231,7 @@ namespace nvhttp {
       return rtsp_stream::has_pending_launch_or_startup(expire_pending) ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             webrtc_stream::has_teardown_in_progress();
+             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
     }
   }  // namespace
 
@@ -409,11 +401,11 @@ namespace nvhttp {
                            session.exact_requested_refresh_millihz > 0 ?
                              session.exact_requested_refresh_millihz :
                            session.fps > 0 ?
-                             framegen::saturating_refresh_millihz(static_cast<std::uint32_t>(session.fps), 1000) : 0u;
+                             refresh_rate::saturating_refresh_millihz(static_cast<std::uint32_t>(session.fps), 1000) : 0u;
       video::config_t config {};
       config.width = session.width;
       config.height = session.height;
-      config.framerate = framegen::rounded_fps_from_millihz(millihz);
+      config.framerate = refresh_rate::rounded_fps_from_millihz(millihz);
       config.framerateX100 = static_cast<int>(std::lround(millihz / 10.0));
       // An HDR stream needs the display to be HDR from the start.
       config.dynamicRange = rtsp_stream::effective_hdr_requested(session) ? 1 : 0;
@@ -453,7 +445,7 @@ namespace nvhttp {
         .create_or_reclaim = platf::macos_virtual_display::remote_create_or_reclaim,
         .resolve_mode = platf::macos_virtual_display::remote_resolve_mode,
         .apply_composed_topology = platf::macos_virtual_display::remote_apply_composed_topology,
-        .exact_target_has_current_mode_and_dxgi = platf::macos_virtual_display::remote_exact_capture_output,
+        .exact_target_has_current_mode = platf::macos_virtual_display::remote_exact_capture_output,
         .remove_owned_display = platf::macos_virtual_display::remote_remove_owned_display,
         .layout_size = platf::macos_virtual_display::remote_layout_size,
       });
@@ -499,92 +491,6 @@ namespace nvhttp {
     std::string servercert;
     std::string pkey;
   } conf_intern;
-
-  struct http_encoder_capabilities_t {
-    // Keep verification paired with the advertised values. On Windows, the
-    // helper may use a temporary adapter identity that is cleared on return.
-    video::advertised_encoder_capabilities_t advertised;
-    bool probe_complete;
-  };
-
-  namespace {
-    void log_http_encoder_capabilities(
-      const video::advertised_encoder_capabilities_t &caps,
-      bool probe_complete,
-      std::string_view adapter_identity,
-      std::string_view reason
-    ) {
-      if (!debug.open_record()) {
-        return;
-      }
-      const auto message = std::format(
-        "HTTP encoder capabilities: adapter='{}', probe_complete={}, hdr={}, hevc_mode={}, av1_mode={}, pyrowave_mode={}, yuv444=[{},{},{}], source={}.",
-        adapter_identity,
-        probe_complete,
-        caps.hevc_mode == 3 || caps.av1_mode == 3,
-        caps.hevc_mode,
-        caps.av1_mode,
-        caps.pyrowave_mode,
-        caps.yuv444_for_codec[0],
-        caps.yuv444_for_codec[1],
-        caps.yuv444_for_codec[2],
-        reason
-      );
-      // Discovery and web UI polling share this snapshot. Serialize comparison
-      // and emission so concurrent identical responses produce one Debug line.
-      static std::mutex mutex;
-      static std::string last_message;
-      std::lock_guard lock {mutex};
-      auto &logger = message == last_message ? verbose : debug;
-      BOOST_LOG(logger) << message;
-      last_message = message;
-    }
-  }  // namespace
-
-  namespace {
-    http_encoder_capabilities_t advertised_encoder_capabilities_for_http() {
-      std::string adapter_identity;
-      const auto publish = [&adapter_identity](video::advertised_encoder_capabilities_t caps, const std::string_view reason) {
-        const bool probe_complete = video::has_successful_encoder_probe();
-        log_http_encoder_capabilities(caps, probe_complete, adapter_identity, reason);
-        return http_encoder_capabilities_t {
-          .advertised = std::move(caps),
-          .probe_complete = probe_complete,
-        };
-      };
-
-      if (video::has_successful_encoder_probe()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "matching-cache");
-      }
-
-      std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex(), std::try_to_lock);
-      if (!lifecycle_lock.owns_lock()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "lifecycle-gate");
-      }
-      if (video::has_successful_encoder_probe()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "matching-cache-after-gate");
-      }
-      if (has_stream_session_activity()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "active-or-stopping-session");
-      }
-
-      return publish(video::advertised_encoder_capabilities(true, nullptr, &adapter_identity), "idle-probe");
-    }
-  }  // namespace
-
-  web_stream_capabilities_t get_web_stream_capabilities() {
-    const auto snapshot = advertised_encoder_capabilities_for_http();
-    const auto &caps = snapshot.advertised;
-    const bool probe_complete = snapshot.probe_complete;
-    return {
-      .probe_complete = probe_complete,
-      .h264 = probe_complete,
-      .hevc = probe_complete && caps.hevc_mode >= 2,
-      .av1 = probe_complete && caps.av1_mode >= 2,
-      .hevc_hdr = probe_complete && caps.hevc_mode >= 3,
-      .av1_hdr = probe_complete && caps.av1_mode >= 3,
-    };
-  }
 
     // uniqueID, session
     std::unordered_map<std::string, pair_session_t> map_id_sess;
@@ -1257,7 +1163,7 @@ namespace nvhttp {
       auto output_choice = proc::display_policy::app_override_e::inherit;
       if (output) {
         const auto trimmed = boost::algorithm::trim_copy(*output);
-        output_choice = !trimmed.empty() && VDISPLAY::policy::is_virtual_display_selection(trimmed, true) ?
+        output_choice = !trimmed.empty() && proc::display_policy::is_virtual_display_selection(trimmed) ?
                           proc::display_policy::app_override_e::virtual_display : proc::display_policy::app_override_e::physical;
       }
       // Layout-only and legacy app flags do not consistently request creation on
@@ -1367,17 +1273,6 @@ namespace nvhttp {
 
       launch_session->id = ++session_id_counter;
       launch_session->appid = 0;
-      launch_session->gen1_framegen_fix = false;
-      launch_session->gen2_framegen_fix = false;
-      launch_session->frame_generation_enabled = false;
-      launch_session->lossless_scaling_framegen = false;
-      launch_session->framegen_refresh_rate.reset();
-      launch_session->framegen_refresh_millihz.reset();
-      launch_session->framegen_refresh_multiplier = 1;
-      launch_session->framegen_fixed_refresh = false;
-      launch_session->lossless_scaling_target_fps.reset();
-      launch_session->lossless_scaling_rtss_limit.reset();
-      launch_session->frame_generation_provider = "lossless-scaling";
       launch_session->client_vrr_requested = false;
       const auto identity_uuid = resolved_client_identity ? resolved_client_identity->uuid : (verified_client ? verified_client->uuid : std::string());
       const auto identity_name = resolved_client_identity ? resolved_client_identity->name : (verified_client ? verified_client->name : std::string());
@@ -1549,7 +1444,7 @@ namespace nvhttp {
       if (verified_client->display_mode.empty()) {
         launch_session->client_display_mode_override = false;
       } else if (const auto display_mode = parse_display_mode(verified_client->display_mode)) {
-        // The per-client display mode controls the presentation/RTSS rate, but
+        // The per-client display mode controls the presentation rate, but
         // does not overwrite the client-selected stream cadence.
         launch_session->width = display_mode->width;
         launch_session->height = display_mode->height;
@@ -1628,20 +1523,11 @@ namespace nvhttp {
           if (auto app_ctx = launch_app_ctx ? launch_app_ctx : proc::proc.resolve_app(launch_session->appid)) {
             launch_session->appid = (int) util::from_view(app_ctx->id);
             app_scale_factor = app_ctx->scale_factor;
-            launch_session->gen1_framegen_fix = app_ctx->gen1_framegen_fix;
-            launch_session->gen2_framegen_fix = app_ctx->gen2_framegen_fix;
-            launch_session->frame_generation_enabled = app_ctx->frame_generation_enabled;
-            launch_session->lossless_scaling_framegen = app_ctx->lossless_scaling_framegen;
-            launch_session->lossless_scaling_target_fps = app_ctx->lossless_scaling_target_fps;
-            launch_session->lossless_scaling_rtss_limit = app_ctx->lossless_scaling_rtss_limit;
-            launch_session->frame_generation_provider = app_ctx->frame_generation_provider;
             rtsp_stream::launch_session_t::app_metadata_t metadata;
             metadata.id = app_ctx->id;
             metadata.name = app_ctx->name;
             metadata.virtual_screen = app_ctx->virtual_screen || app_ctx->virtual_display;
             metadata.has_command = !app_ctx->cmd.empty();
-            metadata.has_playnite = !app_ctx->playnite_id.empty();
-            metadata.playnite_fullscreen = app_ctx->playnite_fullscreen;
             launch_session->client_display_warning_requested = client_display_warning_requested(args, verified_client, app_ctx);
             launch_session->virtual_display = app_ctx->virtual_screen;
             if (!launch_session->virtual_display_mode_override && app_ctx->virtual_display_mode_override) {
@@ -1669,10 +1555,6 @@ namespace nvhttp {
       // Resolve display preparation after client and application fields.
       finalize_display_preparation(*launch_session, verified_client);
 
-      launch_session->framegen_refresh_rate.reset();
-      launch_session->framegen_refresh_millihz.reset();
-      launch_session->framegen_refresh_multiplier = 1;
-      launch_session->framegen_fixed_refresh = false;
       launch_session->enable_sops = util::from_view(get_arg(args, "sops", "0"));
       launch_session->surround_info = static_cast<int>(util::from_view(get_arg(args, "surroundAudioInfo", "196610")));
       launch_session->surround_params = (get_arg(args, "surroundParams", ""));
@@ -2117,9 +1999,7 @@ namespace nvhttp {
           .pending = rtsp_stream::has_pending_launch_or_startup(),
           .rtsp = rtsp_stream::session_count_no_cleanup() > 0,
           .running = stream::session::running_sessions.load(std::memory_order_acquire) != 0,
-          .teardown = stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 || webrtc_stream::has_teardown_in_progress(),
-          .webrtc = webrtc_stream::has_active_or_pending_sessions(),
-          .capture = webrtc_stream::has_capture_active(),
+          .teardown = stream::session::teardown_sessions.load(std::memory_order_acquire) != 0,
           .remote_owner = has_remote_role_owner(),
         };
       },
@@ -2536,14 +2416,8 @@ namespace nvhttp {
       }
       tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
 
-      // Optional Moonlight extension. These describe integration/configuration,
-      // not proof that a particular game's limiter was successfully applied.
-      // Virtual-display limiting is independent of the manual limiter switch.
-      // Report the configured default display path; app/client overrides and
-      // per-game provider success are resolved later at launch.
-      [[maybe_unused]] const bool automatic_virtual_limiter =
-        config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
-        config::frame_limiter.virtual_display_limiter_enabled();
+      // Optional Moonlight extension: this host has no frame limiter or
+      // Windows virtual display driver integration.
       tree.put("root.FrameLimiterSupported", 0);
       tree.put("root.FrameLimiterEnabled", 0);
       tree.put("root.VirtualDisplayFrameLimiterEnabled", 0);
@@ -2628,26 +2502,9 @@ namespace nvhttp {
           codec_mode_flags |= SCM_AV1_HIGH10_444;
         }
       }
-      if (advertised_video.pyrowave_mode >= 2) {
-        codec_mode_flags |= pyrowave::protocol::SCM_MASK_PYROWAVE;
-      }
       tree.put("root.ServerCodecModeSupport", codec_mode_flags);
 
       tree.put("root.PairStatus", pair_status);
-    // This is the host's outbound physical link, not measured end-to-end
-    // throughput. Unknown, wireless, and virtual routes report zero.
-    if (pair_status && advertised_video.pyrowave_mode >= 2) {
-      std::uint64_t link_bps = 0;
-      tree.put("root.PyroWaveHostLinkMbps", link_bps / 1'000'000);
-      tree.put("root.PyroWaveBandwidthProbeBytes", 32U * 1024U * 1024U);
-      tree.put("root.PyroWaveWireBudgetVersion", 1);
-      tree.put("root.PyroWaveUdpProbeVersion", 1);
-      tree.put("root.PyroWaveUdpHandshakeVersion", 1);
-      // UDP probe accepts fps/pacekbps, and RTSP accepts a calibrated pyrowavePaceMbps.
-      tree.put("root.PyroWaveUdpProbeBurstVersion", 1);
-      tree.put("root.PyroWaveCriticalFecPercentage", config::stream.pyrowave_critical_fec_percentage);
-      tree.put("root.PyroWaveMinParityShards", 2);
-    }
 
 
       if constexpr (std::is_same_v<SunshineHTTPS, T>) {
@@ -3060,7 +2917,6 @@ namespace nvhttp {
       bool request_input_only = true;
       audio::display_change_hold_t request_audio_hold {[&] { return audio::capture_before_display_change(request_input_only); }};
       pt::ptree tree;
-      bool revert_display_configuration = false;
       auto g = util::fail_guard([&]() {
         std::ostringstream data;
 
@@ -3072,9 +2928,6 @@ namespace nvhttp {
         response->write(data.str());
         response->close_connection_after_response = true;
 
-        if (revert_display_configuration) {
-          display_helper_integration::revert();
-        }
       });
 
       auto args = request->parse_query_string();
@@ -3354,7 +3207,7 @@ namespace nvhttp {
         std::optional<remote_session::monitor_profile_t> monitor_profile;
         if (monitor_request) {
           monitor_profile = remote_session::select_monitor_profile(
-            {requested_profile_uuid, runtime_app ? runtime_app->config_overrides : std::unordered_map<std::string, std::string> {}, runtime_app ? runtime_app->monitor_target : std::nullopt},
+            {requested_profile_uuid, runtime_app ? runtime_app->config_overrides : std::unordered_map<std::string, std::string> {}},
             retained_profile
           );
           if (!monitor_profile) {
@@ -3363,12 +3216,6 @@ namespace nvhttp {
             tree.put("root.<xmlattr>.status_message", "Disconnect Monitor before selecting a different Remote Monitor profile");
             return;
           }
-        }
-        if (monitor_profile && monitor_profile->target) {
-          tree.put("root.resume", 0);
-          tree.put("root.<xmlattr>.status_code", 409);
-          tree.put("root.<xmlattr>.status_message", "Exact target borrowing is disabled in this build.");
-          return;
         }
         auto client_settings = verified_client;
         if (!client_settings && !request_client_identity.uuid.empty()) {
@@ -3404,7 +3251,7 @@ namespace nvhttp {
             slots[monitor.monitor_slot] = monitor.monitor_state;
           }
           const bool can_create = synthetic_control == remote_session::control_e::monitor && !removed_builtin &&
-                                  (monitors.empty() || (requested_profile_uuid == builtin_uuid && !monitor_profile->target));
+                                  (monitors.empty() || requested_profile_uuid == builtin_uuid);
           const auto selected_slot = remote_session::select_monitor_slot(slots, can_create);
           if (!selected_slot) {
             tree.put("root.resume", 0);
@@ -3490,7 +3337,7 @@ namespace nvhttp {
         }
         if (launch_session->requested_resolution_only) {
           tree.put("root.<xmlattr>.status_code", 409);
-          tree.put("root.<xmlattr>.status_message", "Requested-resolution catalog is supported only for a private Windows game session.");
+          tree.put("root.<xmlattr>.status_message", "This host does not offer a requested-resolution catalog.");
           return;
         }
         launch_session->role_generation = launch_session->id;
@@ -3512,11 +3359,7 @@ namespace nvhttp {
             monitor_fps_hz
           );
           const bool monitor_hdr_requested = rtsp_stream::effective_hdr_requested(*launch_session);
-          auto monitor = monitor_profile && monitor_profile->target ? remote_session::borrow_monitor_target(
-            display_uuid, launch_session->role_generation, *monitor_profile->target,
-            {launch_session->width, launch_session->height, launch_session->client_display_refresh_millihz ?
-              launch_session->client_display_refresh_millihz : launch_session->exact_requested_refresh_millihz,
-              monitor_hdr_requested}, launch_session->output_name_override) : remote_session::activate_or_resume_monitor(
+          auto monitor = remote_session::activate_or_resume_monitor(
             display_uuid,
             monitor_slot == 0 ? request_client_identity.name : std::format("{} ({})", request_client_identity.name, monitor_slot + 1),
             mode,
@@ -3550,12 +3393,10 @@ namespace nvhttp {
             return;
           }
           launch_session->virtual_display_hdr_enabled = monitor.hdr_enabled;
-          if (rtsp_stream::hdr_capture_required(*launch_session, config::video) && !monitor.hdr_enabled) {
+          if (rtsp_stream::hdr_capture_required(*launch_session) && !monitor.hdr_enabled) {
             launch_session->force_sdr = true;
           }
           launch_session->remote_capture_output = monitor.output;
-        launch_session->exact_monitor_target = monitor.exact_target;
-        launch_session->exact_target_hold = std::move(monitor.target_hold);
           if (dispatch::include_request_identity_log_fields(trace_id)) {
             BOOST_LOG(info) << "Remote Monitor exact capture target for client '"
                             << request_client_identity.uuid << "' is '" << monitor.output << "'.";
@@ -3567,7 +3408,6 @@ namespace nvhttp {
         if (!paired_client_uuid_enabled(launch_session->client_uuid, verified_client->perm)) {
           if (launch_session->role == remote_session::role_e::monitor) {
             end_remote_monitor_transport(request_client_identity.uuid, launch_session->role_generation, "Paired client authorization revoked");
-            launch_session->exact_target_hold.reset();
           }
           tree.put("root.resume", 0);
           tree.put("root.gamesession", 0);
@@ -3578,7 +3418,6 @@ namespace nvhttp {
         if (!rtsp_stream::launch_session_raise(launch_session)) {
           if (launch_session->role == remote_session::role_e::monitor) {
             end_remote_monitor_transport(request_client_identity.uuid, launch_session->role_generation, "RTSP admission rejected");
-            launch_session->exact_target_hold.reset();
           }
           tree.put("root.resume", 0);
           tree.put("root.<xmlattr>.status_code", 409);
@@ -3705,7 +3544,7 @@ namespace nvhttp {
       bool no_active_sessions =
         !has_stream_session_activity() && proc::proc.current_app_id() <= 0;
       // Runtime overrides are global process state. Do not reapply them while
-      // another RTSP/WebRTC session is active, otherwise a second client can mutate
+      // another RTSP session is active, otherwise a second client can mutate
       // active stream limits (e.g. fps/encoding-related settings) mid-session.
       const bool update_runtime_overrides = no_active_sessions;
 
@@ -3777,7 +3616,7 @@ namespace nvhttp {
           runtime_overrides_applied = true;
         }
       } else {
-        BOOST_LOG(debug) << "Launch while an RTSP/WebRTC session is already active; preserving current runtime overrides.";
+        BOOST_LOG(debug) << "Launch while an RTSP session is already active; preserving current runtime overrides.";
       }
 
       // Prevent interleaving with hot-apply while we prep/start a session.
@@ -3793,11 +3632,10 @@ namespace nvhttp {
       }
     if (launch_session->requested_resolution_only) {
       tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "Requested-resolution catalog requires the Windows bundled virtual display producer control 3.8 or later.");
+      tree.put("root.<xmlattr>.status_message", "This host does not offer a requested-resolution catalog.");
       return;
     }
     request_audio_hold.attach(launch_session->audio_context_guard);
-      std::string virtual_display_fallback_message;
       std::optional<std::string> pending_output_override;
       auto output_override_guard = util::fail_guard([&]() {
         if (pending_output_override) {
@@ -3813,23 +3651,16 @@ namespace nvhttp {
         platf::macos_virtual_display::end_launch_hold();
       });
 
-      // The display should be restored in case something fails as there are no other sessions.
       if (no_active_sessions && !launch_session->input_only) {
-        revert_display_configuration = true;
-
-
-      display_helper_integration::DisplayApplyBuilder noop_builder;
-      noop_builder.set_session(*launch_session);
-      if (!display_helper_integration::apply(noop_builder.build())) {
-        if (launch_session->virtual_display) {
-          const std::string status_message = "Failed to activate the Linux private streaming display.";
-          BOOST_LOG(error) << status_message;
-          tree.put("root.<xmlattr>.status_code", 503);
-          tree.put("root.<xmlattr>.status_message", status_message);
-          tree.put("root.gamesession", 0);
-          return;
-        }
-        BOOST_LOG(warning) << "Display helper: failed to apply display configuration; continuing with existing display.";
+      // Per-app virtual screens ("virtual-screen" in apps.json) need a display
+      // driver this host does not have; the Mac's own virtual displays come below.
+      if (launch_session->virtual_display) {
+        const std::string status_message = "This app asks for a per-app virtual screen, which this host does not provide.";
+        BOOST_LOG(error) << status_message;
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", status_message);
+        tree.put("root.gamesession", 0);
+        return;
       }
       // Bring the client's virtual display up before the encoder probe.
       if (launch_session->role != remote_session::role_e::input) {
@@ -3970,13 +3801,9 @@ namespace nvhttp {
         return;
       }
       launch_display_guard.disable();
-      revert_display_configuration = false;
       output_override_guard.disable();
       runtime_overrides_guard.disable();
       add_client_display_warning(tree, *launch_session, !no_active_sessions || is_input_only);
-      if (!virtual_display_fallback_message.empty()) {
-        add_client_warning(tree, proc::display_policy::virtual_display_unavailable_warning, virtual_display_fallback_message);
-      }
     }
 
   void resume(bool &host_audio, resp_https_t response, req_https_t request, int current_appid, const bool normal_app_transition, const bool launched_from_applist, const std::uint64_t trace_id) {
@@ -3990,7 +3817,6 @@ namespace nvhttp {
       return audio::capture_before_display_change(config::input.enable_input_only_mode && current_appid == proc::input_only_app_id);
     }};
     pt::ptree tree;
-    bool revert_display_configuration {false};
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -4013,9 +3839,6 @@ namespace nvhttp {
                         << " server response write call returned; client receipt is not implied.";
       }
 
-      if (revert_display_configuration) {
-        display_helper_integration::revert();
-      }
     });
 
     auto verified_client = get_verified_cert(request);
@@ -4187,7 +4010,7 @@ namespace nvhttp {
     }
     if (launch_session->requested_resolution_only) {
       tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "Requested-resolution catalog requires the Windows bundled virtual display producer control 3.8 or later.");
+      tree.put("root.<xmlattr>.status_message", "This host does not offer a requested-resolution catalog.");
       return;
     }
     request_audio_hold.attach(launch_session->audio_context_guard);
@@ -4205,20 +4028,11 @@ namespace nvhttp {
         if (auto app_ctx = proc::proc.resolve_app(current_appid)) {
           launch_session->appid = (int) util::from_view(app_ctx->id);
           launch_session->client_display_warning_requested = client_display_warning_requested(args, verified_client, app_ctx);
-          launch_session->gen1_framegen_fix = app_ctx->gen1_framegen_fix;
-          launch_session->gen2_framegen_fix = app_ctx->gen2_framegen_fix;
-          launch_session->frame_generation_enabled = app_ctx->frame_generation_enabled;
-          launch_session->lossless_scaling_framegen = app_ctx->lossless_scaling_framegen;
-          launch_session->lossless_scaling_target_fps = app_ctx->lossless_scaling_target_fps;
-          launch_session->lossless_scaling_rtss_limit = app_ctx->lossless_scaling_rtss_limit;
-          launch_session->frame_generation_provider = app_ctx->frame_generation_provider;
           rtsp_stream::launch_session_t::app_metadata_t metadata;
           metadata.id = app_ctx->id;
           metadata.name = app_ctx->name;
           metadata.virtual_screen = app_ctx->virtual_screen || app_ctx->virtual_display;
           metadata.has_command = !app_ctx->cmd.empty();
-          metadata.has_playnite = !app_ctx->playnite_id.empty();
-          metadata.playnite_fullscreen = app_ctx->playnite_fullscreen;
           // launch_session->virtual_display is deliberately left alone: the launch path assigns
           // it from the app and then immediately overwrites it with the request's virtualDisplay
           // argument and the per-client setting, both of which are already resolved here.
@@ -4281,7 +4095,6 @@ namespace nvhttp {
     }
 
     launch_session->secondary_game_client = secondary_game_client;
-    std::string virtual_display_fallback_message;
     std::optional<std::string> pending_output_override;
     auto output_override_guard = util::fail_guard([&]() {
       if (pending_output_override) {
@@ -4312,28 +4125,17 @@ namespace nvhttp {
         } else {
           BOOST_LOG(debug) << "NVHTTP Resume trace #" << trace_id << " applying session display request.";
         }
-        revert_display_configuration = allow_session_display_changes || launch_session->virtual_display_failed;
 
-      display_helper_integration::DisplayApplyBuilder noop_builder;
-      noop_builder.set_session(*launch_session);
-      if (!display_helper_integration::apply(noop_builder.build())) {
-        BOOST_LOG(warning) << "Display helper: failed to apply display configuration; continuing with existing display.";
-      }
       }
 
       else {
-        display_helper_integration::DisplayApplyBuilder noop_builder;
-        noop_builder.set_session(*launch_session);
-        if (!display_helper_integration::apply(noop_builder.build())) {
-          if (launch_session->virtual_display) {
-            const std::string status_message = "Failed to activate the Linux private streaming display.";
-            BOOST_LOG(error) << status_message;
-            tree.put("root.resume", 0);
-            tree.put("root.<xmlattr>.status_code", 503);
-            tree.put("root.<xmlattr>.status_message", status_message);
-            return;
-          }
-          BOOST_LOG(warning) << "Display helper: failed to apply display configuration; continuing with existing display.";
+        if (launch_session->virtual_display) {
+          const std::string status_message = "This app asks for a per-app virtual screen, which this host does not provide.";
+          BOOST_LOG(error) << status_message;
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 503);
+          tree.put("root.<xmlattr>.status_message", status_message);
+          return;
         }
       }
       // Bring the client's virtual display up before the encoder probe.
@@ -4406,11 +4208,7 @@ namespace nvhttp {
     launch_display_guard.disable();
     output_override_guard.disable();
     runtime_overrides_guard.disable();
-    revert_display_configuration = false;
     add_client_display_warning(tree, *launch_session, joining_existing_game_output || is_input_only);
-    if (!virtual_display_fallback_message.empty()) {
-      add_client_warning(tree, proc::display_policy::virtual_display_unavailable_warning, virtual_display_fallback_message);
-    }
 
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     system_tray::update_tray_client_connected(verified_client->name);
@@ -4732,152 +4530,6 @@ namespace nvhttp {
     headers.emplace("Content-Type", "application/json");
     response->write(SimpleWeb::StatusCode::success_ok, body, headers);
     response->close_connection_after_response = true;
-  }
-
-  struct pyrowave_probe_state_t {
-    resp_https_t response;
-    std::size_t remaining;
-  };
-
-  void sendPyroWaveProbeChunk(const std::shared_ptr<pyrowave_probe_state_t> &state) {
-    static const std::string chunk(1024U * 1024U, '\x5a');
-    const auto bytes = std::min(state->remaining, chunk.size());
-    state->response->write(chunk.data(), static_cast<std::streamsize>(bytes));
-    state->remaining -= bytes;
-    if (state->remaining > 0) {
-      state->response->send([state](const auto &error) {
-        if (!error) sendPyroWaveProbeChunk(state);
-      });
-    }
-    // The response destructor sends the final buffered chunk.
-  }
-
-  void getPyroWaveBandwidthProbe(resp_https_t response, req_https_t request) {
-    // Fixed-size download over the normal pinned, mutually authenticated HTTPS
-    // connection. The client measures actual host-to-client transfer time.
-    const auto verified_client = get_verified_cert(request);
-    const auto identity = resolve_client_identity(request, verified_client);
-    if (!verified_client || identity.uuid.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_forbidden, "Paired client required");
-      response->close_connection_after_response = true;
-      return;
-    }
-    static std::mutex quota_mutex;
-    static std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, unsigned>> quotas;
-    {
-      std::lock_guard lock {quota_mutex};
-      auto &quota = quotas[identity.uuid];
-      const auto now = std::chrono::steady_clock::now();
-      if (quota.first == std::chrono::steady_clock::time_point {} || now - quota.first >= 1min) {
-        quota = {now, 0};
-      }
-      if (quota.second >= 8) {
-        response->write(SimpleWeb::StatusCode::client_error_too_many_requests, "Probe rate limit reached");
-        response->close_connection_after_response = true;
-        return;
-      }
-      ++quota.second;
-    }
-    constexpr std::size_t probe_bytes = 32U * 1024U * 1024U;
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "application/octet-stream");
-    headers.emplace("Cache-Control", "no-store");
-    headers.emplace("Content-Length", std::to_string(probe_bytes));
-    response->write(SimpleWeb::StatusCode::success_ok, headers);
-    response->close_connection_after_response = true;
-    sendPyroWaveProbeChunk(std::make_shared<pyrowave_probe_state_t>(pyrowave_probe_state_t {response, probe_bytes}));
-  }
-
-  void getPyroWaveUdpProbe(resp_https_t response, req_https_t request) {
-    const auto verified_client = get_verified_cert(request);
-    const auto identity = resolve_client_identity(request, verified_client);
-    if (!verified_client || identity.uuid.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_forbidden, "Paired client required");
-      response->close_connection_after_response = true;
-      return;
-    }
-    auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
-    // One bounded probe at a time; never contend with a running stream.
-    static std::mutex probe_mutex;
-    std::unique_lock lock(probe_mutex, std::try_to_lock);
-    if (!lock.owns_lock() || has_stream_session_activity()) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request, "Stop streaming before testing bandwidth");
-      return;
-    }
-    const auto args = request->parse_query_string();
-    const auto parse = [&](const char *key) {
-      const auto value = get_arg(args, key, "");
-      if (value.empty() || value.size() > 7 || value.find_first_not_of("0123456789") != std::string::npos) return 0;
-      return std::stoi(value);
-    };
-    const int kbps = parse("kbps"), port = parse("port"), packetsize = parse("packetsize");
-    const auto token = get_arg(args, "token", "");
-    const auto handshake = get_arg(args, "handshake", "0");
-    // Optional frame-shaped schedule (PyroWaveUdpProbeBurstVersion 1). Both or
-    // neither; the pace can never be below the average rate it must carry.
-    const bool burst = !get_arg(args, "fps", "").empty() || !get_arg(args, "pacekbps", "").empty();
-    const int fps = burst ? parse("fps") : 0, pace_kbps = burst ? parse("pacekbps") : 0;
-    if (kbps < 5000 || kbps > 3000000 || port < 1024 || port > 65535 ||
-        packetsize < 256 || packetsize > 1392 || token.size() != 32 ||
-        token.find_first_not_of("0123456789abcdef") != std::string::npos ||
-        (handshake != "0" && handshake != "1") ||
-        (burst && (fps < 10 || fps > 500 || pace_kbps < kbps || pace_kbps > 9999999))) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request, "Invalid UDP probe parameters");
-      return;
-    }
-    bool announced = false;
-    try {
-      auto timer = platf::create_high_precision_timer();
-      if (!timer || !*timer) throw std::runtime_error("Could not create the UDP pacing timer");
-      const auto result = pyrowave::probe::send(request->local_endpoint().address(),
-        {request->remote_endpoint().address(), static_cast<unsigned short>(port)}, kbps, packetsize, token,
-        [&](auto due) {
-          const auto now = std::chrono::steady_clock::now();
-          if (due > now) timer->sleep_for(std::chrono::duration_cast<std::chrono::nanoseconds>(due - now));
-        }, handshake == "1" ? std::function<void(unsigned short)>([&](unsigned short udp_port) {
-            // Flush the paired HTTPS headers before awaiting the UDP token.
-            // Connection-close framing leaves the XML body unfinished until
-            // the handshake and the measured transfer have both completed.
-            response->close_connection_after_response = true;
-            SimpleWeb::CaseInsensitiveMultimap headers;
-            headers.emplace("Content-Type", "application/xml");
-            headers.emplace("Cache-Control", "no-store");
-            headers.emplace("Connection", "close");
-            headers.emplace("X-PyroWave-Udp-Port", std::to_string(udp_port));
-            response->write(SimpleWeb::StatusCode::success_ok, headers);
-            response->send();
-            announced = true;
-          }) : std::function<void(unsigned short)> {},
-        pyrowave::probe::burst_t {fps, std::uint64_t(pace_kbps) * 1000});
-      pt::ptree tree;
-      tree.put("root.<xmlattr>.status_code", 200);
-      tree.put("root.expected", result.expected);
-      tree.put("root.sent", result.sent);
-      tree.put("root.elapsedMs", result.elapsed_ms);
-      tree.put("root.sendRetries", result.send_retries);
-      tree.put("root.lastSendError", result.last_send_error);
-      BOOST_LOG(info) << "PyroWave UDP probe: "sv << kbps << " kbps"sv
-                      << (fps ? " as " + std::to_string(fps) + " FPS frames paced at " + std::to_string(pace_kbps) + " kbps" : std::string())
-                      << ", sent "sv << result.sent << '/' << result.expected << " in "sv << result.elapsed_ms << " ms"sv
-                      << ", "sv << result.send_retries << " packets retried after a full send buffer"sv
-                      << (result.last_send_error ? ", last send error " + std::to_string(result.last_send_error) : std::string());
-      std::ostringstream body;
-      pt::write_xml(body, tree);
-      if (announced) *response << body.str();
-      else response->write(body.str());
-    }
-    catch (const std::exception &error) {
-      BOOST_LOG(warning) << "PyroWave UDP probe failed: " << error.what();
-      if (announced) {
-        pt::ptree tree;
-        tree.put("root.<xmlattr>.status_code", 500);
-        tree.put("root.<xmlattr>.status_message", error.what());
-        std::ostringstream body;
-        pt::write_xml(body, tree);
-        *response << body.str();
-      }
-      else response->write(SimpleWeb::StatusCode::server_error_internal_server_error, "UDP probe failed");
-    }
   }
 
   void setup(const std::string &pkey, const std::string &cert) {
@@ -5212,12 +4864,6 @@ namespace nvhttp {
       );
     };
     https_server.resource["^/api/abr/capabilities$"]["GET"] = getAbrCapabilities;
-    https_server.resource["^/pyrowave-bandwidth-probe$"]["GET"] = getPyroWaveBandwidthProbe;
-    https_server.resource["^/pyrowave-udp-probe$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
-      run_blocking_nvhttp(resp, "pyrowaveprobe", [resp, req = std::move(req)]() mutable {
-        getPyroWaveUdpProbe(std::move(resp), std::move(req));
-      });
-    };
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);
@@ -5320,7 +4966,6 @@ namespace nvhttp {
     discovery_route_pool.join();
     metrics_route_pool.stop();
     metrics_route_pool.join();
-    webrtc_stream::shutdown_all_sessions();
     rtsp_stream::terminate_sessions(false);
     remote_session::notify_monitor_shutdown();
     forget_all_remote_clients();
@@ -5724,8 +5369,6 @@ namespace nvhttp {
     }
     return updated && persisted;
   }
-
-  // (Windows-only) display_helper_integration is included above
 
   bool unpair_client(const std::string_view uuid) {
     host_stream_control::activity_guard_t activity;

@@ -29,11 +29,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/config.h"
         "${CMAKE_SOURCE_DIR}/src/config.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_virtual_display_layout.h"
-        "${CMAKE_SOURCE_DIR}/src/display_device.h"
-        "${CMAKE_SOURCE_DIR}/src/display_device.cpp"
-        "${CMAKE_SOURCE_DIR}/src/display_device_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/display_helper_builder.h"
-        "${CMAKE_SOURCE_DIR}/src/display_helper_builder.cpp"
         "${CMAKE_SOURCE_DIR}/src/entry_handler.cpp"
         "${CMAKE_SOURCE_DIR}/src/entry_handler.h"
         "${CMAKE_SOURCE_DIR}/src/entry_metadata.cpp"
@@ -82,10 +77,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_http_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_steam.cpp"
-        "${CMAKE_SOURCE_DIR}/src/confighttp_lutris.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.h"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_stream.cpp"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_stream.h"
         "${CMAKE_SOURCE_DIR}/src/rtsp.cpp"
         "${CMAKE_SOURCE_DIR}/src/rtsp.h"
         "${CMAKE_SOURCE_DIR}/src/stream.cpp"
@@ -98,11 +90,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/video.h"
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.cpp"
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.h"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_host.cpp"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_host.h"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_protocol.h"
         "${CMAKE_SOURCE_DIR}/src/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/input.h"
         "${CMAKE_SOURCE_DIR}/src/input_validation_policy.cpp"
@@ -114,7 +101,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/audio_context.h"
         "${CMAKE_SOURCE_DIR}/src/audio_display_transition.h"
         "${CMAKE_SOURCE_DIR}/src/config_display_transition.h"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_capture_owner.h"
         "${CMAKE_SOURCE_DIR}/src/platform/audio.h"
         "${CMAKE_SOURCE_DIR}/src/audio.h"
         "${CMAKE_SOURCE_DIR}/src/audio_policy.cpp"
@@ -138,20 +124,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
         "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
         "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.h"
-        "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp"
-        "${CMAKE_SOURCE_DIR}/src/lutris_integration.h"
-        "${CMAKE_SOURCE_DIR}/src/lutris_artwork.cpp"
-        "${CMAKE_SOURCE_DIR}/src/lutris_artwork.h"
-        "${CMAKE_SOURCE_DIR}/src/lutris_sync_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/lutris_sync_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/lutris_auto_sync.cpp"
-        "${CMAKE_SOURCE_DIR}/src/lutris_auto_sync.h"
         "${CMAKE_SOURCE_DIR}/src/config_steam.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_steam.h"
-        "${CMAKE_SOURCE_DIR}/src/config_lutris.cpp"
-        "${CMAKE_SOURCE_DIR}/src/config_lutris.h"
-        "${CMAKE_SOURCE_DIR}/src/app_framegen_config.cpp"
-        "${CMAKE_SOURCE_DIR}/src/app_framegen_config.h"
         "${CMAKE_SOURCE_DIR}/src/deferred_action.h"
         "${CMAKE_SOURCE_DIR}/src/paused_app_monitor.h"
         "${CMAKE_SOURCE_DIR}/src/process_catalog.cpp"
@@ -216,7 +190,6 @@ list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_NAME="${SUNSHINE_PUBLISHER_N
 list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_WEBSITE="${SUNSHINE_PUBLISHER_WEBSITE}")
 list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_ISSUE_URL="${SUNSHINE_PUBLISHER_ISSUE_URL}")
 list(APPEND SUNSHINE_DEFINITIONS SETUP_AV_LOGGING="1")
-list(APPEND SUNSHINE_DEFINITIONS SETUP_LIBDISPLAYDEVICE_LOGGING="1")
 
 include_directories(BEFORE "${CMAKE_SOURCE_DIR}")
 
@@ -258,7 +231,6 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${CMAKE_THREAD_LIBS_INIT}
         ${SQLITE3_LIBRARIES}
         enet
-        libdisplaydevice::display_device
         nlohmann_json::nlohmann_json
         ${Opus_LIBRARY}
         ${FFMPEG_LIBRARIES}

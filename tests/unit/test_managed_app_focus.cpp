@@ -73,12 +73,9 @@ TEST(ManagedAppFocus, SteamIdentitySelectsProtonAndExcludesOtherGamesAndSteam) {
   EXPECT_EQ(managed_app_focus::candidates({"steam", "42", "/games/game"}, snapshot), (std::vector<std::uint64_t> {1}));
 }
 
-TEST(ManagedAppFocus, LutrisAcceptsGameWorkingDirectoryButRejectsOtherAppsAndBroadPaths) {
+TEST(ManagedAppFocus, UnknownProviderHasNoCandidates) {
   platf::steam::lifecycle::process_snapshot snapshot;
   snapshot.processes[1] = {.pid = 1, .executable = "/usr/bin/wine", .cwd = "/games/game"};
-  snapshot.processes[2] = {.pid = 2, .executable = "/games/game-other/game", .cwd = "/games/game-other"};
-  EXPECT_EQ(managed_app_focus::candidates({"lutris", "42", "/games/game"}, snapshot), (std::vector<std::uint64_t> {1}));
-  EXPECT_TRUE(managed_app_focus::candidates({"lutris", "42", "/"}, snapshot).empty());
   EXPECT_TRUE(managed_app_focus::candidates({"unknown", "42", "/games/game"}, snapshot).empty());
 }
 

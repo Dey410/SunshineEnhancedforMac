@@ -70,13 +70,11 @@
 #include "stream.h"
 #include "host_stats.h"
 #include "video.h"
-#include "webrtc_stream.h"
 
 #include <nlohmann/json.hpp>
 #ifdef uuid_t
   #undef uuid_t
 #endif
-#include "display_helper_integration.h"
 #include "process.h"
 #include "utility.h"
 #include "uuid.h"
@@ -339,16 +337,7 @@ namespace confighttp {
     }
 
     bool has_active_stream_sessions() {
-      return rtsp_stream::session_count() > 0 || webrtc_stream::has_active_or_pending_sessions();
-    }
-
-    bool is_rtx_hdr_live_key(std::string_view key) {
-      return key == "rtx_hdr" ||
-             key == "rtx_hdr_sdr_brightness" ||
-             key == "rtx_hdr_contrast" ||
-             key == "rtx_hdr_saturation" ||
-             key == "rtx_hdr_middle_gray" ||
-             key == "rtx_hdr_peak_brightness";
+      return rtsp_stream::session_count() > 0;
     }
 
     void normalize_adapter_config_pair(nlohmann::json &config_object) {
@@ -422,10 +411,6 @@ namespace confighttp {
         }
 
         if (key == "dd_virtual_display_scale" || key == "enable_discovery") {
-          continue;
-        }
-
-        if (is_rtx_hdr_live_key(key)) {
           continue;
         }
 
@@ -560,78 +545,6 @@ namespace confighttp {
 
   void send_response(resp_https_t response, const nlohmann::json &output_tree) {
     send_response(response, output_tree, {});
-  }
-
-  nlohmann::json load_webrtc_ice_servers() {
-    auto env = std::getenv("SUNSHINE_WEBRTC_ICE_SERVERS");
-    if (!env || !*env) {
-      return nlohmann::json::array();
-    }
-
-    try {
-      auto parsed = nlohmann::json::parse(env);
-      if (parsed.is_array()) {
-        return parsed;
-      }
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "WebRTC: invalid SUNSHINE_WEBRTC_ICE_SERVERS: "sv << e.what();
-    }
-
-    return nlohmann::json::array();
-  }
-
-  nlohmann::json webrtc_session_to_json(const webrtc_stream::SessionState &state) {
-    nlohmann::json output;
-    output["id"] = state.id;
-    output["audio"] = state.audio;
-    output["video"] = state.video;
-    output["encoded"] = state.encoded;
-    output["audio_packets"] = state.audio_packets;
-    output["video_packets"] = state.video_packets;
-    output["audio_dropped"] = state.audio_dropped;
-    output["video_dropped"] = state.video_dropped;
-    output["audio_queue_frames"] = state.audio_queue_frames;
-    output["video_queue_frames"] = state.video_queue_frames;
-    output["video_inflight_frames"] = state.video_inflight_frames;
-    output["has_remote_offer"] = state.has_remote_offer;
-    output["has_local_answer"] = state.has_local_answer;
-    output["ice_candidates"] = state.ice_candidates;
-    output["width"] = state.width ? nlohmann::json(*state.width) : nlohmann::json(nullptr);
-    output["height"] = state.height ? nlohmann::json(*state.height) : nlohmann::json(nullptr);
-    output["fps"] = state.fps ? nlohmann::json(*state.fps) : nlohmann::json(nullptr);
-    output["bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    // WebRTC has no FEC/audio adjustment, so the requested bitrate is the same as the encoder bitrate.
-    output["requested_bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    output["encoder_bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    output["codec"] = state.codec ? nlohmann::json(stream::canonical_codec_name(*state.codec)) : nlohmann::json(nullptr);
-    output["hdr"] = state.hdr ? nlohmann::json(*state.hdr) : nlohmann::json(nullptr);
-    output["yuv444"] = state.yuv444 ? nlohmann::json(*state.yuv444) : nlohmann::json(false);
-    output["stream_gpu_model"] = state.stream_gpu_model ? nlohmann::json(*state.stream_gpu_model) : nlohmann::json(nullptr);
-    output["audio_channels"] = state.audio_channels ? nlohmann::json(*state.audio_channels) : nlohmann::json(nullptr);
-    output["audio_codec"] = state.audio_codec ? nlohmann::json(*state.audio_codec) : nlohmann::json(nullptr);
-    output["profile"] = state.profile ? nlohmann::json(*state.profile) : nlohmann::json(nullptr);
-    output["video_pacing_mode"] = state.video_pacing_mode ? nlohmann::json(*state.video_pacing_mode) : nlohmann::json(nullptr);
-    output["video_pacing_slack_ms"] = state.video_pacing_slack_ms ? nlohmann::json(*state.video_pacing_slack_ms) : nlohmann::json(nullptr);
-    output["video_max_frame_age_ms"] = state.video_max_frame_age_ms ? nlohmann::json(*state.video_max_frame_age_ms) : nlohmann::json(nullptr);
-    output["last_audio_bytes"] = state.last_audio_bytes;
-    output["last_video_bytes"] = state.last_video_bytes;
-    output["video_bytes_total"] = state.video_bytes_total;
-    output["audio_bytes_total"] = state.audio_bytes_total;
-    output["bytes_sent"] = state.video_bytes_total + state.audio_bytes_total;
-    output["last_video_idr"] = state.last_video_idr;
-    output["last_video_frame_index"] = state.last_video_frame_index;
-
-    auto now = std::chrono::steady_clock::now();
-    auto age_or_null = [&now](const std::optional<std::chrono::steady_clock::time_point> &tp) -> nlohmann::json {
-      if (!tp) {
-        return nullptr;
-      }
-      return std::chrono::duration_cast<std::chrono::milliseconds>(now - *tp).count();
-    };
-
-    output["last_audio_age_ms"] = age_or_null(state.last_audio_time);
-    output["last_video_age_ms"] = age_or_null(state.last_video_time);
-    return output;
   }
 
   double round_to(double value, double factor) {
@@ -976,42 +889,6 @@ namespace confighttp {
   }
 
   /**
-   * @brief Get the list of available display devices.
-   * @api_examples{/api/display-devices| GET| [{"device_id":"{...}","display_name":"\\\\.\\DISPLAY1","friendly_name":"Monitor"}, ...]}
-   * @note Pass query param detail=full to include extended metadata (refresh lists, inactive displays).
-   */
-  void getDisplayDevices(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    try {
-      display_device::DeviceEnumerationDetail detail = display_device::DeviceEnumerationDetail::Minimal;
-      const auto query = request->parse_query_string();
-      if (const auto it = query.find("detail"); it != query.end()) {
-        const auto value = boost::algorithm::to_lower_copy(it->second);
-        if (value == "full") {
-          detail = display_device::DeviceEnumerationDetail::Full;
-        }
-      } else if (const auto full_it = query.find("full"); full_it != query.end()) {
-        const auto value = boost::algorithm::to_lower_copy(full_it->second);
-        if (value == "1" || value == "true" || value == "yes") {
-          detail = display_device::DeviceEnumerationDetail::Full;
-        }
-      }
-
-      const auto json_str = display_helper_integration::enumerate_devices_json(detail);
-      nlohmann::json tree = nlohmann::json::parse(json_str);
-      send_response(response, tree);
-    } catch (const std::exception &e) {
-      nlohmann::json tree;
-      tree["status"] = false;
-      tree["error"] = std::string {"Failed to enumerate display devices: "} + e.what();
-      send_response(response, tree);
-    }
-  }
-
-  /**
    * @brief Send a 404 Not Found response.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1269,78 +1146,16 @@ namespace confighttp {
         "use-app-identity",
         "per-client-app-identity",
         "prefer-10bit-sdr",
-        "gen1-framegen-fix",
-        "gen2-framegen-fix",
-        "dlss-framegen-capture-fix",  // backward compatibility
-        "dualsense-haptics",
-        "lossless-scaling-enabled",
-        "lossless-scaling-framegen",
-        "lossless-scaling-legacy-auto-detect"
+        "dualsense-haptics"
       };
 
       // List of keys to convert to integers
       std::vector<std::string> integer_keys = {
         "exit-timeout",
-        "lossless-scaling-target-fps",
-        "lossless-scaling-rtss-limit",
-        "scale-factor",
-        "lossless-scaling-launch-delay"
+        "scale-factor"
       };
 
       bool mutated = ensure_remote_session_apps(file_tree);
-      auto normalize_lossless_profile_overrides = [](nlohmann::json &node) -> bool {
-        if (!node.is_object()) {
-          return false;
-        }
-        bool changed = false;
-        auto convert_int = [&](const char *key) {
-          if (!node.contains(key)) {
-            return;
-          }
-          auto &value = node[key];
-          if (value.is_string()) {
-            try {
-              value = std::stoi(value.get<std::string>());
-              changed = true;
-            } catch (...) {
-            }
-          }
-        };
-        auto convert_bool = [&](const char *key) {
-          if (!node.contains(key)) {
-            return;
-          }
-          auto &value = node[key];
-          if (value.is_string()) {
-            auto text = value.get<std::string>();
-            if (text == "true" || text == "false") {
-              value = (text == "true");
-              changed = true;
-            } else if (text == "1" || text == "0") {
-              value = (text == "1");
-              changed = true;
-            }
-          }
-        };
-        convert_bool("performance-mode");
-        convert_int("flow-scale");
-        convert_int("resolution-scale");
-        convert_int("sharpening");
-        convert_bool("anime4k-vrs");
-        if (node.contains("scaling-type") && node["scaling-type"].is_string()) {
-          auto text = node["scaling-type"].get<std::string>();
-          boost::algorithm::to_lower(text);
-          node["scaling-type"] = text;
-          changed = true;
-        }
-        if (node.contains("anime4k-size") && node["anime4k-size"].is_string()) {
-          auto text = node["anime4k-size"].get<std::string>();
-          boost::algorithm::to_upper(text);
-          node["anime4k-size"] = text;
-          changed = true;
-        }
-        return changed;
-      };
       // Walk fileTree and convert true/false strings to boolean or integer values
       for (auto &app : file_tree["apps"]) {
         // Keep invalid marked records exactly as loaded so GET can expose them
@@ -1359,12 +1174,6 @@ namespace confighttp {
             app[key] = std::stoi(app[key].get<std::string>());
             mutated = true;
           }
-        }
-        if (app.contains("lossless-scaling-recommended")) {
-          mutated = normalize_lossless_profile_overrides(app["lossless-scaling-recommended"]) || mutated;
-        }
-        if (app.contains("lossless-scaling-custom")) {
-          mutated = normalize_lossless_profile_overrides(app["lossless-scaling-custom"]) || mutated;
         }
         if (app.contains("prep-cmd")) {
           for (auto &prep : app["prep-cmd"]) {
@@ -1435,22 +1244,8 @@ namespace confighttp {
       // Added after persistence so these transient fields never get written to apps.json.
       if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
         attach_configured_cover_versions(file_tree["apps"]);
-        auto art_stamp = [](const std::string &path) -> long long {
-          std::error_code ec;
-          auto t = fs::last_write_time(fs::path(path), ec);
-          if (ec) {
-            return 0;
-          }
-          return static_cast<long long>(t.time_since_epoch().count());
-        };
         for (auto &app : file_tree["apps"]) {
           try {
-            if (app.contains("playnite-icon-path") && app["playnite-icon-path"].is_string()) {
-              const auto v = art_stamp(app["playnite-icon-path"].get<std::string>());
-              if (v) {
-                app["playnite-icon-version"] = v;
-              }
-            }
             const auto control = configurable_remote_session(app.value("uuid", ""));
             if (control != remote_session::control_e::none) {
               app["remote-session"] = control == remote_session::control_e::input ? "input" : "monitor";
@@ -1563,18 +1358,6 @@ namespace confighttp {
         normalize_adapter_config_pair(overrides);
       }
 
-      // If image-path omitted but we have a Playnite id, let Playnite helper resolve a cover (Windows)
-
-      if ((input_tree.contains("gen1-framegen-fix") && input_tree["gen1-framegen-fix"].is_boolean() && input_tree["gen1-framegen-fix"].get<bool>()) ||
-          (input_tree.contains("dlss-framegen-capture-fix") && input_tree["dlss-framegen-capture-fix"].is_boolean() && input_tree["dlss-framegen-capture-fix"].get<bool>())) {
-        bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
-        return;
-      }
-      if (input_tree.contains("gen2-framegen-fix") && input_tree["gen2-framegen-fix"].is_boolean() && input_tree["gen2-framegen-fix"].get<bool>()) {
-        bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
-        return;
-      }
-
       const auto remote_control = configurable_remote_session(input_tree.value("uuid", ""));
       input_tree.erase("remote-session");
       if (remote_control != remote_session::control_e::none) {
@@ -1679,78 +1462,6 @@ namespace confighttp {
     }
     response->write(reply.code, reply.body, reply.headers);
   }
-
-  /**
-   * @brief Serve a Playnite application's icon image by UUID.
-   */
-  void getAppIcon(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string uuid;
-    if (request->path_match.size() > 1) {
-      uuid = request->path_match[1];
-    }
-    if (uuid.empty()) {
-      bad_request(response, request, "Missing application uuid");
-      return;
-    }
-
-    try {
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(content);
-      if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-        not_found(response, request);
-        return;
-      }
-
-      fs::path icon_path;
-      for (const auto &app : file_tree["apps"]) {
-        if (!app.contains("uuid") || !app["uuid"].is_string()) {
-          continue;
-        }
-        if (app["uuid"].get<std::string>() != uuid) {
-          continue;
-        }
-        if (app.contains("playnite-icon-path") && app["playnite-icon-path"].is_string()) {
-          std::string raw_path = app["playnite-icon-path"].get<std::string>();
-          boost::algorithm::trim(raw_path);
-          if (!raw_path.empty()) {
-            icon_path = raw_path;
-          }
-        }
-        break;
-      }
-
-      if (icon_path.empty() || !fs::exists(icon_path)) {
-        not_found(response, request);
-        return;
-      }
-
-      std::ifstream in(icon_path, std::ios::binary);
-      if (!in) {
-        bad_request(response, request, "Unable to read application icon");
-        return;
-      }
-
-      SimpleWeb::CaseInsensitiveMultimap headers;
-      headers.emplace("Content-Type", "image/png");
-      headers.emplace("X-Frame-Options", "DENY");
-      headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-      response->write(success_ok, in, headers);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "GetAppIcon: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Upload or set a specific application's cover image by UUID.
-   *        Accepts either a JSON body with {"url": "..."} (restricted to images.igdb.com) or {"data": base64}.
-   *        Saves to appdata/covers/@c uuid.@c ext where ext is derived from URL or defaults to .png for data.
-   * @api_examples{/api/apps/@c uuid/cover| POST| {"url":"https://images.igdb.com/.../abc.png"}}
-   */
 
   /**
    * @brief Close the currently running application.
@@ -2016,7 +1727,6 @@ namespace confighttp {
       new_apps.reserve(apps_node.size());
 
       std::size_t removed_count = 0;
-      bool disabled_fullscreen_flag = false;
 
       for (size_t i = 0; i < apps_node.size(); ++i) {
         const auto &app_entry = apps_node[i];
@@ -2065,9 +1775,6 @@ namespace confighttp {
       nlohmann::json output_tree;
       output_tree["status"] = true;
       if (provider_maintenance) output_tree["removed"] = removed_count;
-      if (disabled_fullscreen_flag) {
-        output_tree["playniteFullscreenDisabled"] = true;
-      }
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "DeleteApp: "sv << e.what();
@@ -2634,7 +2341,7 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
-  void persist_config(const std::string &contents, [[maybe_unused]] bool reconcile_vulkan_hdr_layer) {
+  void persist_config(const std::string &contents) {
     if (file_handler::write_file(config::sunshine.config_file.c_str(), contents) != 0) {
       throw std::runtime_error("Could not save the configuration file.");
     }
@@ -2682,8 +2389,7 @@ namespace confighttp {
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
       {
-        constexpr bool reconcile_vulkan_hdr_layer = false;
-        persist_config(config_stream.str(), reconcile_vulkan_hdr_layer);
+        persist_config(config_stream.str());
       }
 
       // Detect restart-required keys
@@ -2790,7 +2496,7 @@ namespace confighttp {
       for (const auto &kv : current) {
         config_stream << kv.first << " = " << kv.second << std::endl;
       }
-      persist_config(config_stream.str(), patch_tree.contains("vulkan_hdr_layer"));
+      persist_config(config_stream.str());
 
       // Detect restart-required keys
       static const std::set<std::string> restart_required_keys = {
@@ -2846,7 +2552,7 @@ namespace confighttp {
     // these queries can join capture threads or terminate an exited app,
     // blocking every Web UI request while stream teardown waits after resume.
     // The RTSP and control loops own cleanup; report their current snapshots.
-    const int active = rtsp_stream::session_count_no_cleanup() + static_cast<int>(webrtc_stream::active_session_count());
+    const int active = rtsp_stream::session_count_no_cleanup();
     const bool app_running = proc::proc.current_app_id() > 0;
     output_tree["activeSessions"] = active;
     output_tree["appRunning"] = app_running;
@@ -2957,19 +2663,6 @@ namespace confighttp {
     send_response(response, output);
   }
 
-  void listWebRTCSessions(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-    output["sessions"] = nlohmann::json::array();
-    for (const auto &session : webrtc_stream::list_sessions()) {
-      output["sessions"].push_back(webrtc_session_to_json(session));
-    }
-    send_response(response, output);
-  }
-
   // â”€â”€ Session History endpoints â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   void listSessionHistory(resp_https_t response, req_https_t request) {
@@ -3075,577 +2768,6 @@ namespace confighttp {
     for (const auto &as : session_history::get_active_sessions()) {
       output["sessions"].push_back(active_session_to_json(as));
     }
-    send_response(response, output);
-  }
-
-  void getWebRTCCapabilities(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-    output["enabled"] = false;
-    output["availability"] = {
-      {"state", "disabled"},
-      {"reason", "WebRTC support is disabled in this build"},
-    };
-    send_response(response, output);
-    return;
-  }
-
-  void createWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    service_unavailable(response, "WebRTC support is disabled in this build");
-    return;
-
-    BOOST_LOG(debug) << "WebRTC: create session request received";
-
-    webrtc_stream::SessionOptions options;
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    auto body = ss.str();
-    if (!body.empty()) {
-      if (!check_content_type(response, request, "application/json")) {
-        return;
-      }
-      try {
-        nlohmann::json input = nlohmann::json::parse(body);
-        if (input.contains("audio")) {
-          options.audio = input.at("audio").get<bool>();
-        }
-        if (input.contains("host_audio")) {
-          options.host_audio = input.at("host_audio").get<bool>();
-        }
-        if (input.contains("video")) {
-          options.video = input.at("video").get<bool>();
-        }
-        if (input.contains("encoded")) {
-          options.encoded = input.at("encoded").get<bool>();
-        }
-        if (input.contains("width")) {
-          const int width = input.at("width").get<int>();
-          if (width > 0) {
-            options.width = width;
-          }
-        }
-        if (input.contains("height")) {
-          const int height = input.at("height").get<int>();
-          if (height > 0) {
-            options.height = height;
-          }
-        }
-        if (input.contains("fps")) {
-          const int fps = input.at("fps").get<int>();
-          if (fps > 0) {
-            options.fps = fps;
-          }
-        }
-        if (input.contains("bitrate_kbps")) {
-          options.bitrate_kbps = input.at("bitrate_kbps").get<int>();
-        }
-        if (input.contains("codec")) {
-          options.codec = input.at("codec").get<std::string>();
-        }
-        if (input.contains("hdr")) {
-          options.hdr = input.at("hdr").get<bool>();
-        }
-        if (input.contains("audio_channels")) {
-          options.audio_channels = input.at("audio_channels").get<int>();
-        }
-        if (input.contains("audio_codec")) {
-          options.audio_codec = input.at("audio_codec").get<std::string>();
-        }
-        if (input.contains("profile")) {
-          options.profile = input.at("profile").get<std::string>();
-        }
-        if (input.contains("app_id")) {
-          options.app_id = input.at("app_id").get<int>();
-        }
-        if (input.contains("client_uuid")) {
-          if (!input.at("client_uuid").is_string()) {
-            bad_request(response, request, "client_uuid must be a string");
-            return;
-          }
-          auto client_uuid = input.at("client_uuid").get<std::string>();
-          if (client_uuid.empty() || !nvhttp::has_client_uuid(client_uuid)) {
-            bad_request(response, request, "Unknown paired client UUID");
-            return;
-          }
-          options.client_uuid = std::move(client_uuid);
-        }
-        if (input.contains("resume")) {
-          options.resume = input.at("resume").get<bool>();
-        }
-        if (input.contains("video_pacing_mode")) {
-          options.video_pacing_mode = input.at("video_pacing_mode").get<std::string>();
-        }
-        if (input.contains("video_pacing_slack_ms")) {
-          options.video_pacing_slack_ms = input.at("video_pacing_slack_ms").get<int>();
-        }
-        if (input.contains("video_max_frame_age_ms")) {
-          options.video_max_frame_age_ms = input.at("video_max_frame_age_ms").get<int>();
-        }
-
-        if (options.codec) {
-          auto lower = *options.codec;
-          boost::algorithm::to_lower(lower);
-          if (lower != "h264" && lower != "hevc" && lower != "av1") {
-            bad_request(response, request, "Unsupported codec");
-            return;
-          }
-          options.codec = std::move(lower);
-        }
-        if (options.audio_codec) {
-          auto lower = *options.audio_codec;
-          boost::algorithm::to_lower(lower);
-          if (lower != "opus" && lower != "aac") {
-            bad_request(response, request, "Unsupported audio codec");
-            return;
-          }
-          options.audio_codec = std::move(lower);
-        }
-        if (options.audio_channels) {
-          int channels = *options.audio_channels;
-          if (channels != 2 && channels != 6 && channels != 8) {
-            bad_request(response, request, "Unsupported audio channel count");
-            return;
-          }
-        }
-        if (options.video_pacing_mode) {
-          auto lower = *options.video_pacing_mode;
-          boost::algorithm::to_lower(lower);
-          if (lower == "smooth") {
-            lower = "smoothness";
-          }
-          if (lower != "latency" && lower != "balanced" && lower != "smoothness") {
-            bad_request(response, request, "Unsupported video pacing mode");
-            return;
-          }
-          options.video_pacing_mode = std::move(lower);
-        }
-        if (options.video_pacing_slack_ms) {
-          const int slack_ms = *options.video_pacing_slack_ms;
-          if (slack_ms < 0 || slack_ms > 10) {
-            bad_request(response, request, "video_pacing_slack_ms must be between 0 and 10");
-            return;
-          }
-        }
-        if (options.video_max_frame_age_ms) {
-          const int max_age_ms = *options.video_max_frame_age_ms;
-          if (max_age_ms < 5 || max_age_ms > 250) {
-            bad_request(response, request, "video_max_frame_age_ms must be between 5 and 250");
-            return;
-          }
-        }
-        if (options.hdr.value_or(false)) {
-          if (!options.encoded) {
-            bad_request(response, request, "HDR requires encoded video for WebRTC sessions");
-            return;
-          }
-          if (!options.codec || (*options.codec != "hevc" && *options.codec != "av1")) {
-            bad_request(response, request, "HDR requires HEVC or AV1 video encoding");
-            return;
-          }
-        }
-
-        constexpr int kMinWebRtcDimension = 64;
-        constexpr int kMaxWebRtcDimension = 16384;
-        constexpr int kMaxWebRtcFps = 1000;
-        constexpr int kAbsoluteMaxWebRtcBitrateKbps = 500000;
-        const int max_bitrate_kbps = config::video.max_bitrate > 0 ?
-                                          std::min(config::video.max_bitrate, kAbsoluteMaxWebRtcBitrateKbps) :
-                                          kAbsoluteMaxWebRtcBitrateKbps;
-        const auto valid_dimension = [=](const std::optional<int> &dimension) {
-          return !dimension ||
-                 (*dimension >= kMinWebRtcDimension &&
-                  *dimension <= kMaxWebRtcDimension &&
-                  *dimension % 2 == 0);
-        };
-        if (!valid_dimension(options.width) || !valid_dimension(options.height)) {
-          bad_request(response, request, "WebRTC width and height must be even values between 64 and 16384");
-          return;
-        }
-        if (options.fps && (*options.fps < 1 || *options.fps > kMaxWebRtcFps)) {
-          bad_request(response, request, "WebRTC fps must be between 1 and 1000");
-          return;
-        }
-        if (options.bitrate_kbps && (*options.bitrate_kbps < 0 || *options.bitrate_kbps > max_bitrate_kbps)) {
-          bad_request(response, request, "WebRTC bitrate_kbps exceeds this host's allowed range");
-          return;
-        }
-      } catch (const std::exception &e) {
-        bad_request(response, request, e.what());
-        return;
-      }
-    }
-
-    BOOST_LOG(debug) << "WebRTC: creating session";
-    std::optional<std::string> capture_start_error;
-    capture_start_error = webrtc_stream::ensure_capture_started(options);
-    if (capture_start_error) {
-      bad_request(response, request, capture_start_error->c_str());
-      return;
-    }
-    auto session = webrtc_stream::create_session(options);
-    if (!session) {
-      webrtc_stream::shutdown_all_sessions();
-      service_unavailable(response, "Shutdown in progress");
-      return;
-    }
-    BOOST_LOG(debug) << "WebRTC: session created id=" << session->id;
-    nlohmann::json output;
-    output["status"] = true;
-    output["session"] = webrtc_session_to_json(*session);
-    output["cert_fingerprint"] = webrtc_stream::get_server_cert_fingerprint();
-    output["cert_pem"] = webrtc_stream::get_server_cert_pem();
-    output["ice_servers"] = load_webrtc_ice_servers();
-    send_response(response, output);
-  }
-
-  void getWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    auto session = webrtc_stream::get_session(session_id);
-    if (!session) {
-      bad_request(response, request, "Session not found");
-      return;
-    }
-
-    nlohmann::json output;
-    output["session"] = webrtc_session_to_json(*session);
-    send_response(response, output);
-  }
-
-  void deleteWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    nlohmann::json output;
-    if (webrtc_stream::close_session(session_id)) {
-      output["status"] = true;
-    } else {
-      output["error"] = "Session not found";
-    }
-    send_response(response, output);
-  }
-
-  void postWebRTCOffer(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input = nlohmann::json::parse(ss.str());
-      auto sdp = input.at("sdp").get<std::string>();
-      auto type = input.value("type", "offer");
-      nlohmann::json output;
-      if (!webrtc_stream::set_remote_offer(session_id, sdp, type)) {
-        if (!webrtc_stream::get_session(session_id)) {
-          output["error"] = "Session not found";
-        } else {
-          const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-          output["error"] = negotiation_error.empty() ? "Failed to process offer" : negotiation_error;
-        }
-        send_response(response, output);
-        return;
-      }
-
-      std::string answer_sdp;
-      std::string answer_type;
-      if (webrtc_stream::wait_for_local_answer(session_id, answer_sdp, answer_type, std::chrono::seconds {3})) {
-        output["status"] = true;
-        output["answer_ready"] = true;
-        output["sdp"] = answer_sdp;
-        output["type"] = answer_type;
-      } else {
-        const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-        if (!negotiation_error.empty()) {
-          output["error"] = negotiation_error;
-          send_response(response, output);
-          return;
-        }
-        output["status"] = true;
-        output["answer_ready"] = false;
-        output["sdp"] = nullptr;
-        output["type"] = nullptr;
-      }
-      send_response(response, output);
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
-
-  void getWebRTCAnswer(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::string answer_sdp;
-    std::string answer_type;
-    nlohmann::json output;
-    if (webrtc_stream::get_local_answer(session_id, answer_sdp, answer_type)) {
-      output["status"] = true;
-      output["answer_ready"] = true;
-      output["sdp"] = answer_sdp;
-      output["type"] = answer_type;
-    } else {
-      const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-      output["status"] = false;
-      output["error"] = negotiation_error.empty() ? "Answer not ready" : negotiation_error;
-    }
-    send_response(response, output);
-  }
-
-  void postWebRTCIce(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input = nlohmann::json::parse(ss.str());
-      nlohmann::json output;
-      constexpr std::size_t kMaxCandidatesPerRequest = 256;
-      std::vector<nlohmann::json> candidates;
-      if (input.is_array()) {
-        candidates.reserve(std::min<std::size_t>(input.size(), kMaxCandidatesPerRequest));
-        for (const auto &entry : input) {
-          if (candidates.size() >= kMaxCandidatesPerRequest) {
-            break;
-          }
-          candidates.push_back(entry);
-        }
-      } else if (input.contains("candidates") && input["candidates"].is_array()) {
-        const auto &arr = input["candidates"];
-        candidates.reserve(std::min<std::size_t>(arr.size(), kMaxCandidatesPerRequest));
-        for (const auto &entry : arr) {
-          if (candidates.size() >= kMaxCandidatesPerRequest) {
-            break;
-          }
-          candidates.push_back(entry);
-        }
-      } else {
-        candidates.push_back(input);
-      }
-
-      bool ok = true;
-      for (const auto &entry : candidates) {
-        if (!entry.is_object()) {
-          continue;
-        }
-        auto mid = entry.value("sdpMid", "");
-        auto mline_index = entry.value("sdpMLineIndex", -1);
-        auto candidate = entry.value("candidate", "");
-        if (candidate.empty()) {
-          continue;
-        }
-        if (!webrtc_stream::add_ice_candidate(session_id, std::move(mid), mline_index, std::move(candidate))) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        output["status"] = true;
-      } else {
-        output["error"] = "Session not found";
-      }
-      send_response(response, output);
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
-
-  void getWebRTCIce(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::size_t since = 0;
-    auto query = request->parse_query_string();
-    auto since_it = query.find("since");
-    if (since_it != query.end()) {
-      try {
-        since = static_cast<std::size_t>(std::stoull(since_it->second));
-      } catch (...) {
-        bad_request(response, request, "Invalid since parameter");
-        return;
-      }
-    }
-
-    auto candidates = webrtc_stream::get_local_candidates(session_id, since);
-    nlohmann::json output;
-    output["status"] = true;
-    output["candidates"] = nlohmann::json::array();
-    std::size_t last_index = since;
-    for (const auto &candidate : candidates) {
-      nlohmann::json item;
-      item["sdpMid"] = candidate.mid;
-      item["sdpMLineIndex"] = candidate.mline_index;
-      item["candidate"] = candidate.candidate;
-      item["index"] = candidate.index;
-      output["candidates"].push_back(std::move(item));
-      last_index = std::max(last_index, candidate.index);
-    }
-    output["next_since"] = last_index;
-    send_response(response, output);
-  }
-
-  void getWebRTCIceStream(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    if (!webrtc_stream::get_session(session_id)) {
-      bad_request(response, request, "Session not found");
-      return;
-    }
-
-    std::size_t since = 0;
-    auto query = request->parse_query_string();
-    auto since_it = query.find("since");
-    if (since_it != query.end()) {
-      try {
-        since = static_cast<std::size_t>(std::stoull(since_it->second));
-      } catch (...) {
-        bad_request(response, request, "Invalid since parameter");
-        return;
-      }
-    }
-
-    std::thread([response, session_id, since]() mutable {
-      response->close_connection_after_response = true;
-
-      response->write({
-        {"Content-Type", "text/event-stream"},
-        {"Cache-Control", "no-cache, no-transform"},
-        {"Connection", "keep-alive"},
-        {"X-Accel-Buffering", "no"},
-        {"Access-Control-Allow-Origin", get_cors_origin()},
-      });
-
-      std::promise<bool> header_error;
-      response->send([&header_error](const SimpleWeb::error_code &ec) {
-        header_error.set_value(static_cast<bool>(ec));
-      });
-      if (header_error.get_future().get()) {
-        return;
-      }
-
-      // Make the initial response large enough for buffering proxies to release
-      // the stream without adding padding to every browser-visible event.
-      constexpr std::size_t sse_proxy_prelude_size = 2048;
-      *response << ':' << std::string(sse_proxy_prelude_size - 3, ' ') << "\n\n";
-      std::promise<bool> prelude_error;
-      response->send([&prelude_error](const SimpleWeb::error_code &ec) {
-        prelude_error.set_value(static_cast<bool>(ec));
-      });
-      if (prelude_error.get_future().get()) {
-        return;
-      }
-
-      auto last_index = since;
-      auto last_keepalive = std::chrono::steady_clock::now();
-
-      while (true) {
-        auto candidates = webrtc_stream::get_local_candidates(session_id, last_index);
-        for (const auto &candidate : candidates) {
-          nlohmann::json payload;
-          payload["sdpMid"] = candidate.mid;
-          payload["sdpMLineIndex"] = candidate.mline_index;
-          payload["candidate"] = candidate.candidate;
-
-          *response << "event: candidate\n";
-          *response << "id: " << candidate.index << "\n";
-          *response << "data: " << payload.dump() << "\n\n";
-
-          std::promise<bool> error;
-          response->send([&error](const SimpleWeb::error_code &ec) {
-            error.set_value(static_cast<bool>(ec));
-          });
-          if (error.get_future().get()) {
-            return;
-          }
-
-          last_index = std::max(last_index, candidate.index);
-        }
-
-        auto now = std::chrono::steady_clock::now();
-        if (now - last_keepalive > std::chrono::seconds(2)) {
-          *response << "event: keepalive\n";
-          *response << "data: {}\n\n";
-          std::promise<bool> error;
-          response->send([&error](const SimpleWeb::error_code &ec) {
-            error.set_value(static_cast<bool>(ec));
-          });
-          if (error.get_future().get()) {
-            return;
-          }
-          last_keepalive = now;
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      }
-    }).detach();
-  }
-
-  void getWebRTCCert(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-    output["cert_fingerprint"] = webrtc_stream::get_server_cert_fingerprint();
-    output["cert_pem"] = webrtc_stream::get_server_cert_pem();
     send_response(response, output);
   }
 
@@ -3836,47 +2958,6 @@ namespace confighttp {
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "UploadCover: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Purge ordinary auto-synced Playnite applications; explicit Monitor profiles are retained.
-   * @api_examples{/api/apps/purge_autosync| POST| null}
-   */
-  void purgeAutoSyncedApps(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    try {
-      std::lock_guard apps_lock {apps_file_mutex()};
-      nlohmann::json output_tree;
-      nlohmann::json new_apps = nlohmann::json::array();
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-      auto &apps_node = file_tree["apps"];
-
-      int removed = 0;
-      for (auto &app : apps_node) {
-        std::string managed = app.contains("playnite-managed") && app["playnite-managed"].is_string() ? app["playnite-managed"].get<std::string>() : std::string();
-        if (managed == "auto" && !remote_session::marked_monitor_profile(app)) {
-          ++removed;
-          continue;
-        }
-        new_apps.push_back(app);
-      }
-
-      file_tree["apps"] = new_apps;
-      confighttp::refresh_client_apps_cache(file_tree);
-
-      output_tree["status"] = true;
-      output_tree["removed"] = removed;
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "purgeAutoSyncedApps: "sv << e.what();
       bad_request(response, request, e.what());
     }
   }
@@ -4182,25 +3263,6 @@ namespace confighttp {
   }
 
   /**
-   * @brief Reset the display device persistence.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/reset-display-device-persistence| POST| null}
-   */
-  void resetDisplayDevicePersistence(resp_https_t response, req_https_t request) {
-    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    nlohmann::json output_tree;
-    output_tree["status"] = display_helper_integration::reset_persistence();
-    send_response(response, output_tree);
-  }
-
-  /**
    * @brief Restart Apollo.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -4458,51 +3520,6 @@ namespace confighttp {
     }
   }
 
-  /**
-   * @brief Get ViGEmBus driver version and installation status.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   */
-  void getViGEmBusStatus(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-    nlohmann::json output_tree;
-
-    output_tree["error"] = "ViGEmBus is only available on Windows";
-    output_tree["installed"] = false;
-    output_tree["version"] = "";
-    output_tree["version_compatible"] = false;
-    output_tree["packaged_version"] = "";
-    output_tree["required"] = false;
-
-    send_response(response, output_tree);
-  }
-
-  /**
-   * @brief Install ViGEmBus driver with elevated permissions.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   */
-  void installViGEmBus(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-    nlohmann::json output_tree;
-
-    output_tree["status"] = false;
-    output_tree["error"] = "ViGEmBus installation is only available on Windows";
-
-    send_response(response, output_tree);
-  }
-
   bool is_browsable_executable(const std::filesystem::directory_entry &entry, const std::filesystem::file_status &status) {
     if (!std::filesystem::is_regular_file(status)) {
       return false;
@@ -4709,11 +3726,8 @@ namespace confighttp {
     register_api_route("^/api/configLocale$", "GET", getLocale);
     register_api_route("^/api/restart$", "POST", restart);
     register_api_route("^/api/quit$", "POST", quit);
-    register_blocking_api_route("^/api/reset-display-device-persistence$", "POST", resetDisplayDevicePersistence);
     register_api_route("^/api/password$", "POST", savePassword);
-    register_blocking_api_route("^/api/display-devices$", "GET", getDisplayDevices);
     register_api_route("^/api/apps/([A-Fa-f0-9-]+)/cover$", "GET", getAppCover);
-    register_api_route("^/api/apps/([A-Fa-f0-9-]+)/icon$", "GET", getAppIcon);
     register_api_route("^/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$", "DELETE", deleteApp);
     register_api_route("^/api/apps/([0-9]+)$", "DELETE", deleteApp);
     register_api_route("^/api/clients/unpair-all$", "POST", unpairAll);
@@ -4732,27 +3746,13 @@ namespace confighttp {
     register_api_route("^/api/host/info$", "GET", getHostInfo);
     register_blocking_api_route("^/api/macos/permissions$", "GET", getMacOSPermissions);
     register_api_route("^/api/rtsp/sessions$", "GET", listRTSPSessions);
-    register_blocking_api_route("^/api/webrtc/capabilities$", "GET", getWebRTCCapabilities);
-    register_api_route("^/api/webrtc/sessions$", "GET", listWebRTCSessions);
     register_api_route("^/api/history/sessions$", "GET", listSessionHistory);
     register_api_route("^/api/history/sessions/active$", "GET", getActiveSessionHistory);
     register_api_route("^/api/history/sessions/([A-Fa-f0-9-]+)$", "GET", getSessionHistoryDetail);
     register_api_route("^/api/history/sessions/([A-Fa-f0-9-]+)$", "DELETE", deleteSessionHistory);
-    register_blocking_api_route("^/api/webrtc/sessions$", "POST", createWebRTCSession, nullptr, true);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)$", "GET", getWebRTCSession);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)$", "DELETE", deleteWebRTCSession);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/offer$", "POST", postWebRTCOffer);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/answer$", "GET", getWebRTCAnswer);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice$", "GET", getWebRTCIce);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice$", "POST", postWebRTCIce);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice/stream$", "GET", getWebRTCIceStream);
-    register_api_route("^/api/webrtc/cert$", "GET", getWebRTCCert);
     // Keep legacy cover upload endpoint present in upstream master
     register_api_route("^/api/covers/upload$", "POST", uploadCover);
     register_api_route("^/api/covers/([0-9]+)$", "GET", getCover);
-    register_api_route("^/api/vigembus/status$", "GET", getViGEmBusStatus);
-    register_api_route("^/api/vigembus/install$", "POST", installViGEmBus);
-    register_api_route("^/api/apps/purge_autosync$", "POST", purgeAutoSyncedApps);
     register_api_route("^/api/steam/status$", "GET", getSteamStatus);
     register_api_route("^/api/steam/games$", "GET", getSteamGames);
     register_api_route("^/api/steam/force_sync$", "POST", postSteamForceSync);
@@ -4811,7 +3811,6 @@ namespace confighttp {
     metadata_route_pool.stop();
     blocking_route_pool.join();
     metadata_route_pool.join();
-    webrtc_stream::shutdown_all_sessions();
     // util::jthread (cleanup_thread) auto-joins on destruction, no need for joinable/join
   }
 

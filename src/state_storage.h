@@ -90,16 +90,6 @@ namespace statefile {
    */
   bool load_json_for_update(const std::string &path, boost::property_tree::ptree &tree);
 
-  /**
-   * @brief Best-effort repair for Windows config ACL inheritance.
-   *
-   * A previous session history build could protect the shared config directory
-   * while tightening the history database. This restores inheritance on the
-   * shared config directory and known mutable config/state files without
-   * touching intentionally private subdirectories such as credentials.
-   */
-  void repair_config_permissions();
-
   /** Restore the configured credential file before HTTP initialization. Locks state_mutex(). */
   bool recover_credentials(const std::string &path);
 
@@ -115,61 +105,5 @@ namespace statefile {
    * verified; always succeeds without changing permissions on non-Windows.
    */
   [[nodiscard]] bool secure_private_directory(const std::string &path);
-
-  /**
-   * @brief Persist the snapshot exclusion device list to vibeshine_state.json.
-   * @param devices List of device IDs to exclude from display snapshots.
-   *
-   * This is called when config is saved/applied so that the display helper
-   * can read the exclusion list directly without depending on IPC from Sunshine.
-   */
-  void save_snapshot_exclude_devices(const std::vector<std::string> &devices);
-
-  /**
-   * @brief Load the snapshot exclusion device list from vibeshine_state.json.
-   * @return The list of device IDs to exclude, or an empty vector if not found.
-   */
-  std::vector<std::string> load_snapshot_exclude_devices();
-
-  /**
-   * @brief Remember a Sunshine-managed virtual display device id in vibeshine_state.json.
-   * @param device_id Device id of a virtual display created/resolved for a session.
-   *
-   * The display helper merges this list into its snapshot exclusions so virtual
-   * displays are never captured into (or restored from) display baselines, even
-   * when the virtual monitor uses a custom EDID the helper cannot classify.
-   */
-  void remember_virtual_display_device(const std::string &device_id);
-
-  /**
-   * @brief Load the remembered virtual display device ids from vibeshine_state.json.
-   * @return The list of device IDs, or an empty vector if not found.
-   */
-  std::vector<std::string> load_virtual_display_devices();
-
-  /**
-   * @brief Persist the selected display helper engine ("legacy" or "v2") to
-   *        vibeshine_state.json so the boot --restore scheduled task runs the
-   *        same engine that armed it.
-   */
-  void save_display_helper_engine(const std::string &engine);
-
-  /** Persist the resolved golden restore preference for standalone boot recovery. */
-  void save_display_restore_preference(bool always_restore_from_golden);
-
-  /** Persist a compositor scale selected for a stable virtual-display owner. */
-  void save_virtual_display_scale(const std::string &identity, double scale);
-
-  /** Load the last compositor scale selected for a stable virtual-display owner. */
-  std::optional<double> load_virtual_display_scale(const std::string &identity);
-
-  /** Persist/clear a bounded Linux desktop baseline through the atomic state writer. */
-  bool save_linux_display_snapshot(const std::optional<std::string> &snapshot);
-
-  /** Read the Linux baseline; topology/schema/session validation belongs to its consumer. */
-  std::optional<std::string> load_linux_display_snapshot();
-
-  /** Clear retained virtual-display scales when display state is reset. */
-  void clear_virtual_display_scales();
 
 }  // namespace statefile

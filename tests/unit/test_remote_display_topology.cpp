@@ -7,9 +7,6 @@
 #include <mutex>
 
 #include "src/remote_display_topology.h"
-#include "src/platform/linux/private_display_resume_policy.h"
-#include "src/platform/linux/private_display_capacity.h"
-#include "src/platform/linux/private_display_cleanup_policy.h"
 
 namespace {
   using remote_display_topology::mode_t;
@@ -25,7 +22,7 @@ TEST(RemoteDisplayTopology, AdditionalMonitorHasItsOwnOutputAndPlacement) {
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &nodes) { applied = nodes; return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &id, const auto &) { return std::optional<std::string> {id}; },
+    .exact_target_has_current_mode = [](const auto &id, const auto &) { return std::optional<std::string> {id}; },
     .remove_owned_display = [&](const auto &id) { removed.push_back(id); return true; },
   });
 
@@ -172,7 +169,7 @@ TEST(RemoteDisplayTopology, UnpairRetainsActiveDependentPrimaryAndIndirectAnchor
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&applied](const auto &nodes) { applied = nodes; return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &id, const auto &) { return std::optional<std::string> {id}; },
+    .exact_target_has_current_mode = [](const auto &id, const auto &) { return std::optional<std::string> {id}; },
     .remove_owned_display = [](const auto &) { return true; },
   });
   const auto before = layout({
@@ -238,7 +235,7 @@ TEST(RemoteDisplayTopology, CreationReceivesPairedClientLabel) {
       return true;
     },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"\\\\.\\DISPLAY7"};
     },
   });
@@ -260,7 +257,7 @@ TEST(RemoteDisplayTopology, HdrRequestReachesCreationCompositionAndReadiness) {
       composed = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [&verified](const auto &, const auto &mode) {
+    .exact_target_has_current_mode = [&verified](const auto &, const auto &mode) {
       verified = mode;
       return std::optional<std::string> {"Virtual-1"};
     },
@@ -290,7 +287,7 @@ TEST(RemoteDisplayTopology, PlatformCanDowngradeHdrBeforeApplyAndReadiness) {
       applied = nodes.front().configured_mode;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [&verified](const auto &, const auto &mode) {
+    .exact_target_has_current_mode = [&verified](const auto &, const auto &mode) {
       verified = mode;
       return std::optional<std::string> {"Virtual-1"};
     },
@@ -333,7 +330,7 @@ TEST(RemoteDisplayTopology, PostTopologyHdrConfirmationControlsCaptureAndRetaine
       requested.push_back(mode.hdr);
       return !mode.hdr || hdr_available;
     },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &mode) {
+    .exact_target_has_current_mode = [&](const auto &, const auto &mode) {
       capture_modes.push_back(mode.hdr);
       return std::optional<std::string> {"Virtual-1"};
     },
@@ -376,7 +373,7 @@ TEST(RemoteDisplayTopology, ReadyMonitorRetryWaitsForTransportLossBeforeColorCha
       mode.hdr = false;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
+    .exact_target_has_current_mode = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
   });
   ASSERT_TRUE(coordinator.activate_or_resume("client", "Monitor", {3840, 2160, 120, false}, 1).ready);
   const auto retried = coordinator.activate_or_resume("client", "Monitor", {3840, 2160, 120, true}, 2);
@@ -402,7 +399,7 @@ TEST(RemoteDisplayTopology, SharedNormalCaptureIsNotRecreatedOrColorMutated) {
       mode.hdr = false;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
+    .exact_target_has_current_mode = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
   });
   const auto game = coordinator.reserve_normal_game_identity("client", "Game", {3840, 2160, 120, false});
   auto capture = coordinator.retain_normal_game_capture("client", game.token);
@@ -426,7 +423,7 @@ TEST(RemoteDisplayTopology, UnverifiedSdrOnSharedHdrCaptureIsNotReady) {
       EXPECT_FALSE(allow_mutation);
       return false;  // The shared source remains HDR.
     },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &) {
+    .exact_target_has_current_mode = [&](const auto &, const auto &) {
       ++capture_checks;
       return std::optional<std::string> {"Virtual-1"};
     },
@@ -455,7 +452,7 @@ TEST(RemoteDisplayTopology, SharedModeMismatchNeverMovesLivePeerBeforeVerificati
     .apply_composed_topology = [&](const auto &nodes) { ++applies; applied = nodes; return true; },
     .observe_shared_mode = [&](const auto &id) -> std::optional<remote_display_topology::mode_t> { return id == "game" ? std::optional {actual} : std::nullopt; },
     .finalize_mode = [](const auto &, auto &, bool) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &id, const auto &mode) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &id, const auto &mode) -> std::optional<std::string> {
       if (id == "game" && (mode.width != actual.width || mode.height != actual.height || mode.refresh_hz != actual.refresh_hz)) return std::nullopt;
       return "DISPLAY";
     },
@@ -502,7 +499,7 @@ TEST(RemoteDisplayTopology, DisconnectingUnverifiedMonitorDoesNotMoveItsNormalOw
     .apply_composed_topology = [&](const auto &) { ++applies; return true; },
     .observe_shared_mode = [](const auto &) { return std::optional<remote_display_topology::mode_t> {{1920, 1080, 60, false}}; },
     .finalize_mode = [](const auto &, auto &, bool) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) -> std::optional<std::string> { return "DISPLAY"; },
+    .exact_target_has_current_mode = [](const auto &, const auto &) -> std::optional<std::string> { return "DISPLAY"; },
     .terminate_owned_display = [](const auto &) { return true; },
   });
   const auto game = coordinator.reserve_normal_game_identity("game", "Game", {1920, 1080, 60, false});
@@ -534,7 +531,7 @@ TEST(RemoteDisplayTopology, UnknownSharedGeometryStillAllowsIndependentTerminalC
       return observation_available ? std::optional<remote_display_topology::mode_t> {{1920, 1080, 60, false}} : std::nullopt;
     },
     .finalize_mode = [](const auto &, auto &, bool) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {"DISPLAY"}; },
+    .exact_target_has_current_mode = [](const auto &, const auto &) { return std::optional<std::string> {"DISPLAY"}; },
     .terminate_owned_display = [&](const auto &id) { if (!removal_available) return false; removed.push_back(id); return true; },
   });
   const auto game = coordinator.reserve_normal_game_identity("game", "Game", {1920, 1080, 60, false});
@@ -572,7 +569,7 @@ TEST(RemoteDisplayTopology, SharedModeMismatchIsConfiguredAfterCaptureDrains) {
     .apply_composed_topology = [](const auto &) { return true; },
     .observe_shared_mode = [&](const auto &) { return std::optional {actual}; },
     .finalize_mode = [](const auto &, auto &, bool) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &requested) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &, const auto &requested) -> std::optional<std::string> {
       if (requested.width != actual.width || requested.height != actual.height || requested.refresh_hz != actual.refresh_hz) return std::nullopt;
       return "Virtual-1";
     },
@@ -611,7 +608,7 @@ TEST(RemoteDisplayTopology, DeferredReconfigurationRetriesUntilGeometryIsObserve
       return actual;
     },
     .finalize_mode = [&](const auto &, auto &, bool) { return ++color_checks > 1; },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &requested) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &, const auto &requested) -> std::optional<std::string> {
       if (requested.width != actual.width || requested.height != actual.height || requested.refresh_hz != actual.refresh_hz) return std::nullopt;
       return "Virtual-1";
     },
@@ -650,7 +647,7 @@ TEST(RemoteDisplayTopology, PendingOrPausedNormalOwnerIsNotReconfigured) {
     .apply_composed_topology = [](const auto &) { return true; },
     .observe_shared_mode = [](const auto &) { return std::optional<remote_display_topology::mode_t> {{1920, 1080, 60, false}}; },
     .finalize_mode = [&](const auto &, auto &, bool allowed) { allow_mutation = allowed; return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
+    .exact_target_has_current_mode = [](const auto &, const auto &) { return std::optional<std::string> {"Virtual-1"}; },
   });
   ASSERT_TRUE(coordinator.reserve_normal_game_identity("client", "Game", {1920, 1080, 60, false}).accepted);
   ASSERT_TRUE(coordinator.activate_or_resume("client", "Monitor", {1920, 1080, 60, false}, 1).ready);
@@ -675,7 +672,7 @@ TEST(RemoteDisplayTopology, ExclusiveRetrySetsColorAfterGeometryEvenWhenCreateDo
       if (allow_mutation) { ++color_sets; actual_hdr = mode.hdr; }
       return actual_hdr == mode.hdr;
     },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &mode) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &, const auto &mode) -> std::optional<std::string> {
       return actual_hdr == mode.hdr ? std::optional<std::string> {"DISPLAY"} : std::nullopt;
     },
   });
@@ -702,7 +699,7 @@ TEST(RemoteDisplayTopology, RetainedMonitorChangedModeIsReconfiguredAfterTranspo
     .apply_composed_topology = [](const auto &) { return true; },
     .observe_shared_mode = [&](const auto &) { return std::optional {actual}; },
     .finalize_mode = [](const auto &, auto &, bool) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &requested) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &, const auto &requested) -> std::optional<std::string> {
       if (requested.width != actual.width || requested.refresh_hz != actual.refresh_hz) return std::nullopt;
       return "Virtual-1";
     },
@@ -729,7 +726,7 @@ TEST(RemoteDisplayTopology, ExclusiveModeChangeDoesNotRecreateAfterColorFailure)
       return creates == 3 ? std::nullopt : std::optional {actual};
     },
     .finalize_mode = [&](const auto &, auto &, bool) { return ++color_checks != 2; },
-    .exact_target_has_current_mode_and_dxgi = [&](const auto &, const auto &requested) -> std::optional<std::string> {
+    .exact_target_has_current_mode = [&](const auto &, const auto &requested) -> std::optional<std::string> {
       if (requested.width != actual.width || requested.height != actual.height || requested.refresh_hz != actual.refresh_hz) return std::nullopt;
       return "Virtual-1";
     },
@@ -762,7 +759,7 @@ TEST(RemoteDisplayTopology, PlatformModeFallbackDoesNotReplaceRetainedClientRequ
       applied = nodes.front().configured_mode;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [&verified](const auto &, const auto &mode) {
+    .exact_target_has_current_mode = [&verified](const auto &, const auto &mode) {
       verified = mode;
       return std::optional<std::string> {"DP-1"};
     },
@@ -800,7 +797,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorExtendsExistingPhysicalDesktop) {
       composed = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"\\\\.\\DISPLAY7"};
     },
   });
@@ -835,7 +832,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorUsesLogicalFootprintOfScaledPhysicalDes
       composed = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"Virtual-1"};
     },
   });
@@ -864,7 +861,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorExtendsPreexistingStreamedVirtualDispla
       composed = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"\\\\.\\DISPLAY8"};
     },
   });
@@ -880,7 +877,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorExtendsPreexistingStreamedVirtualDispla
 
 TEST(RemoteDisplayTopology, OneIdentityCoversNormalGameAndRemoteMonitorAndCapacityIsFour) {
   remote_display_topology::coordinator_t coordinator;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {"\\\\.\\DISPLAY" + uuid}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {"\\\\.\\DISPLAY" + uuid}; }});
   EXPECT_TRUE(coordinator.reserve_normal_game_identity("one", "One", {}).accepted);
   EXPECT_TRUE(coordinator.activate_or_resume("one", "One", {}, 1).accepted);
   EXPECT_TRUE(coordinator.activate_or_resume("two", "Two", {}, 1).accepted);
@@ -892,7 +889,7 @@ TEST(RemoteDisplayTopology, OneIdentityCoversNormalGameAndRemoteMonitorAndCapaci
 TEST(RemoteDisplayTopology, NormalReservationRejectsBeforeCreateAndRollsBackOnlyItsIdentity) {
   remote_display_topology::coordinator_t coordinator;
   int creates = 0;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [&creates](const auto &, const auto &, const auto &) { ++creates; return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [&creates](const auto &, const auto &, const auto &) { ++creates; return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
   const auto normal = coordinator.reserve_normal_game_identity("normal", "Normal", {});
   ASSERT_TRUE(normal.accepted);
   EXPECT_TRUE(coordinator.activate_or_resume("rm-1", "RM 1", {}, 1).accepted);
@@ -927,42 +924,6 @@ TEST(RemoteDisplayTopology, NormalReservationCanRecomposeThroughPlatformRuntime)
   EXPECT_EQ(composed.front().configured_mode.refresh_hz, 120);
 }
 
-TEST(RemoteDisplayTopology, LinuxCrossClientResumeRetainsOneAppOwnedDisplay) {
-  remote_display_topology::coordinator_t coordinator;
-  std::vector<remote_display_topology::node_t> composed;
-  std::vector<std::string> removed;
-  coordinator.set_runtime_callbacks({
-    .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
-    .apply_composed_topology = [&](const auto &nodes) { composed = nodes; return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
-    .remove_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
-  });
-  const auto app = coordinator.reserve_normal_game_identity("deck", "Deck", {2560, 1440, 120});
-  ASSERT_TRUE(app.accepted);
-  // Disconnecting the transport leaves the app and its display lease alive.
-  const std::string owner {platf::linux_private_display::resume_policy::reservation_owner("mac", "deck", app.token)};
-  const auto resumed = coordinator.reserve_normal_game_identity(owner, "Mac", {3024, 1890, 120, true});
-  ASSERT_TRUE(resumed.accepted);
-  EXPECT_FALSE(resumed.newly_reserved);
-  EXPECT_EQ(resumed.token, app.token);
-  ASSERT_TRUE(coordinator.reapply_composed_topology());
-  ASSERT_EQ(composed.size(), 1);
-  EXPECT_EQ(composed.front().id, "deck");
-  EXPECT_EQ(composed.front().label, "Mac");
-  EXPECT_EQ(composed.front().configured_mode.width, 3024);
-  EXPECT_EQ(composed.front().configured_mode.height, 1890);
-  EXPECT_EQ(composed.front().configured_mode.refresh_hz, 120);
-  EXPECT_TRUE(composed.front().configured_mode.hdr);
-
-  // Only an explicit Remote Monitor request adds the Mac's separate output.
-  ASSERT_TRUE(coordinator.activate_or_resume("mac", "Mac", {3024, 1890, 120}, 1).ready);
-  ASSERT_EQ(composed.size(), 2);
-  coordinator.release_normal_game_identity("deck", app.token);
-  ASSERT_EQ(composed.size(), 1);
-  EXPECT_EQ(composed.front().id, "mac");
-  EXPECT_EQ(removed, std::vector<std::string> {"deck"});
-}
-
 TEST(RemoteDisplayTopology, NormalReservationResolvesHdrCapabilityBeforeRecompose) {
   remote_display_topology::coordinator_t coordinator;
   remote_display_topology::mode_t applied;
@@ -983,7 +944,7 @@ TEST(RemoteDisplayTopology, NormalReservationResolvesHdrCapabilityBeforeRecompos
 TEST(RemoteDisplayTopology, SharedNormalAndMonitorIdentityCountsOnceAndReleasesIndependently) {
   remote_display_topology::coordinator_t coordinator;
   std::vector<remote_display_topology::mode_t> applied;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [&applied](const auto &nodes) { if (!nodes.empty()) applied.push_back(nodes.front().configured_mode); return true; }, .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [&applied](const auto &nodes) { if (!nodes.empty()) applied.push_back(nodes.front().configured_mode); return true; }, .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
   const auto normal = coordinator.reserve_normal_game_identity("same", "Same", {2560, 1440, 120, true});
   ASSERT_TRUE(normal.accepted);
   ASSERT_TRUE(coordinator.reapply_composed_topology());
@@ -1019,9 +980,9 @@ TEST(RemoteDisplayTopology, AppExitWaitsForEveryCaptureBeforeMutatingTopology) {
   });
   const auto app = coordinator.reserve_normal_game_identity("game", "Game", {});
   auto rtsp = coordinator.retain_normal_game_capture("game", app.token);
-  auto webrtc = coordinator.retain_normal_game_capture("game", app.token);
+  auto second = coordinator.retain_normal_game_capture("game", app.token);
   ASSERT_TRUE(rtsp);
-  ASSERT_TRUE(webrtc);
+  ASSERT_TRUE(second);
   EXPECT_FALSE(coordinator.normal_game_release_pending());
 
   coordinator.release_normal_game_identity("game", app.token);
@@ -1034,7 +995,7 @@ TEST(RemoteDisplayTopology, AppExitWaitsForEveryCaptureBeforeMutatingTopology) {
   rtsp.reset();
   coordinator.release_drained_normal_game_identities();
   EXPECT_TRUE(operations.empty());
-  webrtc.reset();
+  second.reset();
   // A reference destructor may run on the video thread or a failed startup
   // path. Only the caller holding the lifecycle gate may change the display.
   EXPECT_TRUE(operations.empty());
@@ -1058,7 +1019,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorWaitsForRetiringNormalCaptureBeforeTouc
       operations.emplace_back("apply");
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"monitor-output"};
     },
     .remove_owned_display = [&](const auto &) {
@@ -1102,7 +1063,7 @@ TEST(RemoteDisplayTopology, ExistingMonitorResumeDoesNotReconfigureWhileNormalCa
       if (!nodes.empty()) applied.push_back(nodes.front().configured_mode);
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"monitor-output"};
     },
   });
@@ -1156,7 +1117,7 @@ TEST(RemoteDisplayTopology, MonitorReleaseDefersTopologyUntilNormalCaptureDrains
       operations.emplace_back("apply");
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"monitor-output"};
     },
     .remove_owned_display = [&](const auto &) {
@@ -1193,7 +1154,7 @@ TEST(RemoteDisplayTopology, NewMonitorGenerationCancelsOlderDeferredRelease) {
       operations.emplace_back("apply");
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&](const auto &) {
@@ -1234,7 +1195,7 @@ TEST(RemoteDisplayTopology, CommittedMonitorReleaseRejectsReplayedGeneration) {
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&](const auto &uuid) {
@@ -1267,7 +1228,7 @@ TEST(RemoteDisplayTopology, CapacityRejectionPreservesReleasedGenerationHighWate
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [](const auto &) {
@@ -1301,7 +1262,7 @@ TEST(RemoteDisplayTopology, ActiveSuccessorRejectsOlderGenerationActivation) {
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
   });
@@ -1319,7 +1280,7 @@ TEST(RemoteDisplayTopology, PreAdmissionRejectionFencesOlderGeneration) {
     coordinator.set_runtime_callbacks({
       .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
       .apply_composed_topology = [](const auto &) { return true; },
-      .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+      .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
         return std::optional<std::string> {uuid};
       },
       .remove_owned_display = [](const auto &) { return true; },
@@ -1361,7 +1322,7 @@ TEST(RemoteDisplayTopology, LegacyUnversionedMonitorCanReactivateAfterRelease) {
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [](const auto &) { return true; },
@@ -1378,7 +1339,7 @@ TEST(RemoteDisplayTopology, FailedMonitorReleaseRemainsRetryable) {
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &) { return allow_apply; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [](const auto &) { return true; },
@@ -1406,7 +1367,7 @@ TEST(RemoteDisplayTopology, MonitorSnapshotRejectsNormalOnlySharedIdentity) {
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [](const auto &) { return true; },
@@ -1431,7 +1392,7 @@ TEST(RemoteDisplayTopology, CaptureDrainFencesEveryCoordinatorDisplayMutation) {
       operations.emplace_back("apply");
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&](const auto &uuid) {
@@ -1574,7 +1535,7 @@ TEST(RemoteDisplayTopology, FreshZeroTokenCaptureWaitsForRetiringNormalDisplay) 
 
   coordinator.release_normal_game_identity("game", app.token);
   ASSERT_TRUE(coordinator.normal_game_release_pending());
-  // A fresh WebRTC desktop capture has no surviving app token. It must wait
+  // A fresh desktop capture has no surviving app token. It must wait
   // rather than inherit the RTSP output without retaining its generation.
   EXPECT_FALSE(coordinator.retain_normal_game_capture("game", 0));
   coordinator.release_drained_normal_game_identities();
@@ -1596,7 +1557,7 @@ TEST(RemoteDisplayTopology, CaptureIdleRetiresOnlyNormalGameRecoveryAndResumeCan
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
   });
@@ -1678,7 +1639,7 @@ TEST(RemoteDisplayTopology, DrainedGameRetiresWhileIndependentMonitorRemainsOwne
       composed = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&](const auto &uuid) {
@@ -1737,7 +1698,7 @@ TEST(RemoteDisplayTopology, SharedMonitorSurvivesDeferredNormalReleaseAndFailedR
     .apply_composed_topology = [&](const auto &) {
       return allow_apply;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&](const auto &uuid) {
@@ -1777,9 +1738,9 @@ TEST(RemoteDisplayTopology, DesktopWithoutAppReleasesOnlyAfterEveryTransportDrai
   });
   const auto desktop = coordinator.reserve_normal_game_identity("desktop", "Desktop", {});
   auto rtsp = coordinator.retain_normal_game_capture("desktop", desktop.token);
-  auto webrtc = coordinator.retain_normal_game_capture("desktop", desktop.token);
+  auto second = coordinator.retain_normal_game_capture("desktop", desktop.token);
   ASSERT_TRUE(rtsp);
-  ASSERT_TRUE(webrtc);
+  ASSERT_TRUE(second);
 
   rtsp.reset();
   coordinator.release_idle_normal_game_identities(false, true);
@@ -1787,7 +1748,7 @@ TEST(RemoteDisplayTopology, DesktopWithoutAppReleasesOnlyAfterEveryTransportDrai
   EXPECT_FALSE(coordinator.normal_game_release_pending());
   EXPECT_TRUE(removed.empty());
 
-  webrtc.reset();
+  second.reset();
   // A pending launch/startup still owns the topology before it has a capture.
   coordinator.release_idle_normal_game_identities(false, true);
   EXPECT_EQ(coordinator.managed_client_identity_count(), 1u);
@@ -1887,82 +1848,13 @@ TEST(RemoteDisplayTopology, FailedConnectorRemovalRemainsPendingWithoutBlockingG
   EXPECT_EQ(coordinator.managed_client_identity_count(), 0u);
 }
 
-TEST(RemoteDisplayTopology, DrainedPendingRoleReceivesBoundedGuardedRetriesBeforeReconciliation) {
-  namespace cleanup = platf::linux_private_display::cleanup_policy;
-  remote_display_topology::coordinator_t coordinator;
-  coordinator.set_runtime_callbacks({
-    .apply_composed_topology = [](const auto &) { return false; },
-  });
-  const auto desktop = coordinator.reserve_normal_game_identity("desktop", "Desktop", {});
-  coordinator.release_idle_normal_game_identities(false, false);
-  ASSERT_TRUE(coordinator.normal_game_release_pending());
-  ASSERT_FALSE(coordinator.has_live_managed_client_identity());
-
-  std::mutex lifecycle, display;
-  std::atomic<std::uint64_t> generation {1};
-  constexpr std::array delays {std::chrono::milliseconds(0), std::chrono::milliseconds(0)};
-  unsigned attempts = 0;
-  const auto result = cleanup::run_delayed_restore_with_retries(
-    lifecycle, display, generation, 1,
-    [&] { return !coordinator.protected_remote_monitor_client_ids().empty(); },
-    [&](auto, auto) {
-      EXPECT_TRUE(coordinator.normal_game_release_pending());
-      EXPECT_EQ(coordinator.managed_client_identity_count(), 1u);
-      return ++attempts == 3;
-    }, [] { return true; }, delays, {}, std::chrono::seconds(30),
-    [&](const auto claim) {
-      EXPECT_EQ(claim, generation.load());
-      const auto locks = std::async(std::launch::async, [&] {
-        const bool lifecycle_available = lifecycle.try_lock();
-        if (lifecycle_available) lifecycle.unlock();
-        const bool display_available = display.try_lock();
-        if (display_available) display.unlock();
-        return std::pair {lifecycle_available, display_available};
-      }).get();
-      EXPECT_FALSE(locks.first);
-      EXPECT_TRUE(locks.second);
-      coordinator.complete_restored_normal_game_cleanup();
-    }
-  );
-  ASSERT_EQ(result, cleanup::result_e::restored);
-  EXPECT_EQ(attempts, 3u);
-  EXPECT_EQ(coordinator.managed_client_identity_count(), 0u);
-  EXPECT_FALSE(coordinator.retain_normal_game_capture("desktop", desktop.token));
-}
-
-TEST(RemoteDisplayTopology, ExhaustedGuardedRetriesPreserveDrainedPendingRecoveryState) {
-  namespace cleanup = platf::linux_private_display::cleanup_policy;
-  remote_display_topology::coordinator_t coordinator;
-  coordinator.set_runtime_callbacks({
-    .apply_composed_topology = [](const auto &) { return false; },
-  });
-  coordinator.reserve_normal_game_identity("desktop", "Desktop", {});
-  coordinator.release_idle_normal_game_identities(false, false);
-  std::mutex lifecycle, display;
-  std::atomic<std::uint64_t> generation {1};
-  constexpr std::array delays {std::chrono::milliseconds(0), std::chrono::milliseconds(0)};
-  unsigned attempts = 0;
-  const auto result = cleanup::run_delayed_restore_with_retries(
-    lifecycle, display, generation, 1,
-    [&] { return !coordinator.protected_remote_monitor_client_ids().empty(); },
-    [&](auto, auto) { ++attempts; return false; },
-    [] { return true; }, delays, {}, std::chrono::seconds(30),
-    [&](auto) { ADD_FAILURE() << "failed physical restore cleared recovery state"; coordinator.complete_restored_normal_game_cleanup(); }
-  );
-  EXPECT_EQ(result, cleanup::result_e::failed);
-  EXPECT_EQ(attempts, 3u);
-  EXPECT_EQ(coordinator.managed_client_identity_count(), 1u);
-  EXPECT_TRUE(coordinator.normal_game_release_pending());
-  EXPECT_FALSE(coordinator.has_live_managed_client_identity());
-}
-
 TEST(RemoteDisplayTopology, IdleDesktopReleaseAndRestoreCompletionPreserveRetainedMonitors) {
   remote_display_topology::coordinator_t coordinator;
   std::vector<std::string> removed;
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .remove_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
   });
   coordinator.reserve_normal_game_identity("shared", "Desktop", {});
@@ -1984,7 +1876,7 @@ TEST(RemoteDisplayTopology, TerminateReleasesAllGameDisplaysAndRetainsMonitorRol
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .remove_owned_display = [&removals](const auto &uuid) { removals.push_back(uuid); return true; },
   });
   ASSERT_TRUE(coordinator.reserve_normal_game_identity("original", "Original", {}).accepted);
@@ -2017,7 +1909,7 @@ TEST(RemoteDisplayTopology, TransportLossDefersGlobalCleanupAndExplicitReleasePr
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&removals](const auto &uuid) {
@@ -2053,7 +1945,7 @@ TEST(RemoteDisplayTopology, ReleaseAppliesReplacementBeforeDisconnectingDepartin
       events.push_back("apply:" + std::to_string(nodes.size()));
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&events](const auto &uuid) {
@@ -2082,7 +1974,7 @@ TEST(RemoteDisplayTopology, FailedReplacementOrDisconnectRetainsOwnership) {
     .apply_composed_topology = [&reject_empty](const auto &nodes) {
       return !(reject_empty && nodes.empty());
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&reject_remove, &removals](const auto &) {
@@ -2112,7 +2004,7 @@ TEST(RemoteDisplayTopology, TerminalMonitorDisconnectSurvivesFailedRestoreAndPre
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &) { return allow_apply; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .remove_owned_display = [](const auto &) { ADD_FAILURE() << "Terminal disconnect must use native termination"; return false; },
     .terminate_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
   });
@@ -2137,7 +2029,7 @@ TEST(RemoteDisplayTopology, TerminalMonitorDisconnectWorksWithoutTopologyCallbac
   remote_display_topology::runtime_callbacks_t callbacks {
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .terminate_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
   };
   coordinator.set_runtime_callbacks(callbacks);
@@ -2159,7 +2051,7 @@ TEST(RemoteDisplayTopology, FailedTerminalRemovalRetainsOwnershipAndRetriesWitho
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &) { ++applies; return allow_apply; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .terminate_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return allow_remove; },
   });
   ASSERT_TRUE(coordinator.activate_or_resume("one", "One", {}, 1).ready);
@@ -2185,7 +2077,7 @@ TEST(RemoteDisplayTopology, TerminalMonitorDisconnectPreservesSharedGameAndRejec
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &) { return allow_apply; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .terminate_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
   });
   const auto game = coordinator.reserve_normal_game_identity("shared", "Shared", {});
@@ -2210,7 +2102,7 @@ TEST(RemoteDisplayTopology, TerminalMonitorDisconnectWaitsForPendingCaptureToDra
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [&](const auto &) { return allow_apply; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .remove_owned_display = [](const auto &) { return true; },
     .terminate_owned_display = [&](const auto &uuid) { removed.push_back(uuid); return true; },
   });
@@ -2241,7 +2133,7 @@ TEST(RemoteDisplayTopology, SupervisedShutdownPreservesPlatformDisplaysUntouched
       ++applies;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
     .remove_owned_display = [&removals](const auto &) {
@@ -2303,7 +2195,7 @@ TEST(RemoteDisplayTopology, ResumeReusesRetainedLeaseWithoutReplacingDisplay) {
       return true;
     },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [&exact_checks](const auto &, const auto &) {
+    .exact_target_has_current_mode = [&exact_checks](const auto &, const auto &) {
       ++exact_checks;
       return std::optional<std::string> {"\\\\.\\DISPLAY54"};
     },
@@ -2324,7 +2216,7 @@ TEST(RemoteDisplayTopology, ResumeReusesRetainedLeaseWithoutReplacingDisplay) {
 
 TEST(RemoteDisplayTopology, FailedCreationRollbackDoesNotRemoveRetainedMonitor) {
   remote_display_topology::coordinator_t coordinator;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return true; }, .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; }});
   EXPECT_TRUE(coordinator.activate_or_resume("same", "Same", {}, 4).accepted);
   const auto normal = coordinator.reserve_normal_game_identity("same", "Same", {});
   ASSERT_TRUE(normal.newly_reserved);
@@ -2335,7 +2227,7 @@ TEST(RemoteDisplayTopology, FailedCreationRollbackDoesNotRemoveRetainedMonitor) 
 
 TEST(RemoteDisplayTopology, FailedApplyAndLeaseLossRetainOwnershipWithoutFallback) {
   remote_display_topology::coordinator_t coordinator;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return false; }, .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [](const auto &) { return false; }, .exact_target_has_current_mode = [](const auto &, const auto &) { return std::optional<std::string> {}; }});
   const auto failed = coordinator.activate_or_resume("one", "One", remote_display_topology::mode_t {2560, 1440, 60}, 9);
   EXPECT_TRUE(failed.accepted);
   EXPECT_TRUE(failed.retryable);
@@ -2354,7 +2246,7 @@ TEST(RemoteDisplayTopology, NewGenerationRetriesRetainedMonitorActivation) {
       return create_ready;
     },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"\\\\.\\DISPLAY9"};
     },
   });
@@ -2381,7 +2273,7 @@ TEST(RemoteDisplayTopology, ExactOutputIsBoundToTheRequestedModeAndOldGeneration
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [&observed](const auto &, const auto &mode) {
+    .exact_target_has_current_mode = [&observed](const auto &, const auto &mode) {
       observed = mode;
       return mode.width == 2560 && mode.height == 1440 ? std::optional<std::string> {"\\\\.\\DISPLAY7"} : std::nullopt;
     },
@@ -2412,7 +2304,7 @@ TEST(RemoteDisplayTopology, FailedPeerApplyKeepsExistingRemoteOwnerComposed) {
       applied.push_back(ids);
       return !reject_two;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {std::string {"target-"} + uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {std::string {"target-"} + uuid}; },
   });
   EXPECT_TRUE(coordinator.activate_or_resume("one", "One", {}, 1).ready);
   reject_two = true;
@@ -2442,7 +2334,7 @@ TEST(RemoteDisplayTopology, ClientAnchorCompositionIsIndependentOfMapIterationOr
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
   });
@@ -2470,7 +2362,7 @@ TEST(RemoteDisplayTopology, RemoteMonitorExtendsActiveNormalGameVirtualDisplayBy
       applied = nodes;
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) {
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) {
       return std::optional<std::string> {uuid};
     },
   });
@@ -2497,7 +2389,7 @@ TEST(RemoteDisplayTopology, MissingAnchorAppendsAndReleasingOnePeerPreservesTheO
   remote_display_topology::coordinator_t coordinator;
   coordinator.set_layout(layout({{"one", {{"anchor_kind", "physical"}, {"anchor_id", "removed-monitor"}, {"edge", "right"}, {"alignment", "center"}, {"gap_px", 0}}}}));
   std::vector<std::vector<std::string>> applied;
-  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [&applied](const auto &nodes) { std::vector<std::string> ids; for (const auto &node : nodes) if (!node.physical) ids.push_back(node.id); applied.push_back(std::move(ids)); return true; }, .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {std::string {"target-"} + uuid}; }});
+  coordinator.set_runtime_callbacks({.create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; }, .apply_composed_topology = [&applied](const auto &nodes) { std::vector<std::string> ids; for (const auto &node : nodes) if (!node.physical) ids.push_back(node.id); applied.push_back(std::move(ids)); return true; }, .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {std::string {"target-"} + uuid}; }});
   EXPECT_TRUE(coordinator.activate_or_resume("one", "One", {}, 3).ready);
   EXPECT_TRUE(coordinator.activate_or_resume("two", "Two", {}, 3).ready);
   EXPECT_FALSE(coordinator.snapshot({{{"uuid", "one"}, {"name", "One"}}, {{"uuid", "two"}, {"name", "Two"}}})["warnings"].empty());
@@ -2516,7 +2408,7 @@ TEST(RemoteDisplayTopology, ConfiguredSixClientsShareSlotsAndRejectBeforeCreatin
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [&creates](const auto &, const auto &, const auto &) { ++creates; return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .client_identity_capacity = [] { return 6; },
   });
   const auto normal = coordinator.reserve_normal_game_identity("one", "One", {});
@@ -2541,7 +2433,7 @@ TEST(RemoteDisplayTopology, CapacityReductionRetainsOwnersAndCaptureUntilRelease
   coordinator.set_runtime_callbacks({
     .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
     .apply_composed_topology = [](const auto &) { return true; },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+    .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
     .remove_owned_display = [&removed](const auto &uuid) { removed.push_back(uuid); return true; },
     .client_identity_capacity = [&capacity] { return capacity; },
   });
@@ -2568,72 +2460,6 @@ TEST(RemoteDisplayTopology, CapacityReductionRetainsOwnersAndCaptureUntilRelease
   coordinator.explicit_release("four", 1, "owner release");
   EXPECT_TRUE(coordinator.reserve_normal_game_identity("new", "New", {}).accepted);
   EXPECT_EQ(coordinator.managed_client_identity_count(), 4);
-}
-
-TEST(RemoteDisplayTopology, CapacityNeverExceedsDriverEightOrInventsMissingLinuxOutputs) {
-  remote_display_topology::coordinator_t coordinator;
-  std::size_t capacity = 100;
-  coordinator.set_runtime_callbacks({.client_identity_capacity = [&capacity] { return capacity; }});
-  EXPECT_EQ(coordinator.snapshot({})["capacity"]["max"], 8);
-  for (int i = 0; i < 8; ++i) EXPECT_TRUE(coordinator.reserve_normal_game_identity(std::to_string(i), "Client", {}).accepted);
-  EXPECT_FALSE(coordinator.reserve_normal_game_identity("ninth", "Ninth", {}).accepted);
-  capacity = 0;
-  EXPECT_EQ(coordinator.snapshot({})["capacity"]["max"], 0);
-  EXPECT_TRUE(coordinator.reserve_normal_game_identity("0", "Existing", {}).accepted);
-  EXPECT_FALSE(coordinator.reserve_normal_game_identity("new", "New", {}).accepted);
-
-  using platf::linux_private_display::configured_client_output_capacity;
-  const auto no_connected_output = [](const auto &) { return false; };
-  const std::vector<std::string> legacy {"Virtual-1", "Virtual-2", "Virtual-3", "Virtual-4"};
-  const std::vector<std::string> expanded {"Virtual-1", "Virtual-2", "Virtual-3", "Virtual-4", "Virtual-5", "Virtual-6", "Virtual-7", "Virtual-8"};
-  EXPECT_EQ(configured_client_output_capacity(expanded, legacy, no_connected_output), 4);
-  EXPECT_EQ(configured_client_output_capacity(expanded, expanded, no_connected_output), 8);
-  EXPECT_EQ(configured_client_output_capacity({"Virtual-6", "Virtual-6", "HDMI-1", "Virtual-9"}, expanded, no_connected_output), 1);
-  EXPECT_EQ(configured_client_output_capacity(expanded, {}, no_connected_output), 0);
-}
-
-TEST(RemoteDisplayTopology, ExplicitPhysicalOutputAdmitsFirstNormalStreamOrRemoteMonitor) {
-  using platf::linux_private_display::configured_client_output_capacity;
-  // Match the production DRM validator: the provisioned physical/dummy output
-  // is connected; the other configured names do not resolve to valid outputs.
-  const auto connected_output = [](const auto &name) { return name == "HDMI-A-1"; };
-  const std::vector<std::string> configured {"HDMI-A-1", "HDMI-A-1", "HDMI-A-missing", "Virtual-9"};
-  ASSERT_EQ(configured_client_output_capacity(configured, {}, connected_output), 1);
-  EXPECT_EQ(configured_client_output_capacity({"HDMI-A-1", "Virtual-1", "Virtual-1"}, {"Virtual-1"}, connected_output), 2);
-
-  for (const bool remote_monitor : {false, true}) {
-    remote_display_topology::coordinator_t coordinator;
-    coordinator.set_runtime_callbacks({
-      .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
-      .apply_composed_topology = [](const auto &) { return true; },
-      .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) { return std::optional<std::string> {"HDMI-A-1"}; },
-      .client_identity_capacity = [&] { return configured_client_output_capacity(configured, {}, connected_output); },
-    });
-    if (remote_monitor) {
-      EXPECT_TRUE(coordinator.activate_or_resume("first", "First", {}, 1).ready);
-    } else {
-      EXPECT_TRUE(coordinator.reserve_normal_game_identity("first", "First", {}).accepted);
-    }
-    EXPECT_EQ(coordinator.snapshot({})["capacity"], (nlohmann::json {{"max", 1}, {"used", 1}}));
-    EXPECT_FALSE(coordinator.reserve_normal_game_identity("second", "Second", {}).accepted);
-    EXPECT_FALSE(coordinator.activate_or_resume("second", "Second", {}, 1).accepted);
-  }
-}
-
-TEST(RemoteDisplayTopology, MissingExplicitOutputsCannotAdmitAnyClient) {
-  using platf::linux_private_display::configured_client_output_capacity;
-  const std::vector<std::string> configured {"HDMI-A-missing", "HDMI-A-missing", "Virtual-9"};
-  const auto no_connected_output = [](const auto &) { return false; };
-  remote_display_topology::coordinator_t coordinator;
-  std::size_t created = 0;
-  coordinator.set_runtime_callbacks({
-    .create_or_reclaim = [&](const auto &, const auto &, const auto &) { ++created; return true; },
-    .client_identity_capacity = [&] { return configured_client_output_capacity(configured, {}, no_connected_output); },
-  });
-  EXPECT_EQ(coordinator.snapshot({})["capacity"]["max"], 0);
-  EXPECT_FALSE(coordinator.reserve_normal_game_identity("normal", "Normal", {}).accepted);
-  EXPECT_FALSE(coordinator.activate_or_resume("remote", "Remote", {}, 1).accepted);
-  EXPECT_EQ(created, 0);
 }
 
 TEST(RemoteDisplayTopology, NormalStreamUsesSavedBelowCenterWithoutRecomposingPeers) {
@@ -2742,7 +2568,7 @@ TEST(RemoteDisplayTopology, RetainedRemoteMonitorBlocksPhysicalRestoreIncludingS
     coordinator.set_runtime_callbacks({
       .create_or_reclaim = [](const auto &, const auto &, const auto &) { return true; },
       .apply_composed_topology = [](const auto &) { return true; },
-      .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+      .exact_target_has_current_mode = [](const auto &, const auto &) {
         return std::optional<std::string> {"DISPLAY7"};
       },
     });
@@ -2778,7 +2604,7 @@ TEST(RemoteDisplayTopology, InventoryRefreshPreservesTransportlessMonitorBaselin
     .apply_composed_topology = [](const auto &) {
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"display"};
     },
   });
@@ -2815,7 +2641,7 @@ TEST(RemoteDisplayTopology, TerminalRemovalRetainsFailedPhysicalRestoreUntilShut
       }
       return true;
     },
-    .exact_target_has_current_mode_and_dxgi = [](const auto &, const auto &) {
+    .exact_target_has_current_mode = [](const auto &, const auto &) {
       return std::optional<std::string> {"display"};
     },
     .terminate_owned_display = [&](const auto &) {
@@ -2889,7 +2715,7 @@ namespace {
         composed = nodes;
         return true;
       },
-      .exact_target_has_current_mode_and_dxgi = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
+      .exact_target_has_current_mode = [](const auto &uuid, const auto &) { return std::optional<std::string> {uuid}; },
       .layout_size = retina_layout_size,
     };
   }

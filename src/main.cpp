@@ -33,7 +33,6 @@
 #include "nvhttp.h"
 #include "pairing_recovery.h"
 #include "process.h"
-#include "pyrowave_host.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "shutdown_signal.h"
@@ -47,7 +46,6 @@
 #include "state_storage.h"
 #include "shutdown_phase.h"
 #include "steam_auto_sync.h"
-#include "webrtc_stream.h"
 
 #include "platform/macos/display_policy.h"
 #include "platform/macos/misc.h"
@@ -292,7 +290,6 @@ int main(int argc, char *argv[]) {
 #ifndef SUNSHINE_EXTERNAL_PROCESS
   // Setup third-party library logging
   logging::setup_av_logging(config::sunshine.min_log_level);
-  logging::setup_libdisplaydevice_logging(config::sunshine.min_log_level);
 #endif
 
   // logging can begin at this point
@@ -347,14 +344,6 @@ int main(int argc, char *argv[]) {
   auto &shutdown_signal_requested = lifetime::shutdown_signal_requested;
   shutdown_phase::tracker_t shutdown_phase_state;
   shutdown_deadline_t shutdown_deadline {&shutdown_signal_requested, supervised_machine_host, shutdown_phase_state};
-  // Later guards drain stream/probe users first, including on startup returns.
-  // Final Vulkan instance release must run before the owned deadline completes:
-  // a vendor wait during static teardown would otherwise escape supervision.
-  auto pyrowave_shutdown_guard = util::fail_guard([&shutdown_deadline, &shutdown_phase_state]() {
-    shutdown_deadline.arm();
-    shutdown_phase_state.set(shutdown_phase::phase_e::pyrowave_host_shutdown);
-    pyrowave::host::shutdown();
-  });
 
   task_pool.start(1);
 

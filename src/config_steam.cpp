@@ -107,13 +107,6 @@ namespace config {
     }
   }  // namespace
 
-  steam_t normalize_steam_policy(steam_t value, bool linux_host) {
-    if (linux_host) {
-      value.enabled = true;
-    }
-    return value;
-  }
-
   steam_t parse_steam(std::unordered_map<std::string, std::string> &vars) {
     steam_t result;
     consume(vars, "steam_enabled", result.enabled);
@@ -125,7 +118,7 @@ namespace config {
     consume(vars, "steam_autosync_remove_uninstalled", result.autosync_remove_uninstalled);
     consume(vars, "steam_include_tools", result.include_tools);
     parse_exclusions(vars, result);
-    return normalize_steam_policy(result, false);
+    return result;
   }
 
   void apply_steam(std::unordered_map<std::string, std::string> &vars) {

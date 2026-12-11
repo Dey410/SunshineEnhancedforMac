@@ -6,7 +6,6 @@
 namespace shutdown_phase {
   enum class phase_e : unsigned char {
     early_exit_cleanup,
-    pyrowave_host_shutdown,
     waiting_for_shutdown_event,
     linux_private_display_preserve,
     termination_signal_monitor_stop,
@@ -24,7 +23,6 @@ namespace shutdown_phase {
     http_thread_join,
     config_thread_join,
     rtsp_thread_join,
-    lutris_autosync_stop,
     steam_autosync_stop,
     display_helper_watchdog_stop,
     retained_display_cleanup,
@@ -43,8 +41,6 @@ namespace shutdown_phase {
     switch (phase) {
       case phase_e::early_exit_cleanup:
         return "early-exit-cleanup";
-      case phase_e::pyrowave_host_shutdown:
-        return "pyrowave-host-shutdown";
       case phase_e::waiting_for_shutdown_event:
         return "waiting-for-shutdown-event";
       case phase_e::linux_private_display_preserve:
@@ -79,8 +75,6 @@ namespace shutdown_phase {
         return "config-thread-join";
       case phase_e::rtsp_thread_join:
         return "rtsp-thread-join";
-      case phase_e::lutris_autosync_stop:
-        return "lutris-autosync-stop";
       case phase_e::steam_autosync_stop:
         return "steam-autosync-stop";
       case phase_e::display_helper_watchdog_stop:

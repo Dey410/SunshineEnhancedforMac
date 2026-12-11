@@ -194,8 +194,6 @@ namespace platf {
 
     gamepad_feedback_e type;
     std::uint16_t id;
-    // Internal provenance for bounded host-side ViGEm send-result diagnostics.
-    bool from_vigem {false};
     // Invalidated on detach/rebind/reset, including messages already popped.
     std::weak_ptr<controller_speaker_pcm::producer_epoch> speaker_epoch;
 
@@ -345,7 +343,7 @@ namespace platf {
   }
 
   /**
-   * @brief Hands a legacy backend's (ViGEm, inputtino) feedback to the client mailbox, deduplicated
+   * @brief Hands a legacy backend's feedback to the client mailbox, deduplicated
    *        against the last message that backend delivered.
    * @details The message takes the coalesced state-key admission of raise_gamepad_feedback(), and
    *          `last` is updated only once the mailbox accepted it: a rejected message leaves the
@@ -401,11 +399,7 @@ namespace platf {
 
   enum class mem_type_e {
     system,  ///< System memory
-    vaapi,  ///< VAAPI
-    dxgi,  ///< DXGI
-    cuda,  ///< CUDA
     videotoolbox,  ///< VideoToolbox
-    vulkan,  ///< Vulkan
     unknown  ///< Unknown
   };
 
@@ -605,12 +599,6 @@ namespace platf {
     converted_frame_t converted_frame;  ///< What the last convert() read; each call resets it.
 
     video::sunshine_colorspace_t colorspace;
-    bool rtx_hdr_active = false;
-
-    virtual bool supports_rtx_hdr() const {
-      return false;
-    }
-
     // Authoritative HDR metadata for the stream, resolved once at device creation so the
     // control-channel HDR mode message and the bitstream mastering-display SEI always agree,
     // and so no consumer re-queries a display that may transiently read SDR during a reinit.

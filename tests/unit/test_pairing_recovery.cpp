@@ -795,7 +795,7 @@ TEST_F(AuxiliaryRecovery, RejectsUsableOrUninspectableCopies) {
 }
 
 TEST_F(AuxiliaryRecovery, ResetPreservesNonzeroTruncatedSnapshots) {
-  const auto primary = std::string("{\"root\":{\"display_helper_engine\":");
+  const auto primary = std::string("{\"root\":{\"last_notified_version\":");
   const auto backup = std::string("\0x", 2);
   write(input, primary);
   write(input.string() + ".bak", backup);
@@ -814,7 +814,7 @@ TEST_F(AuxiliaryRecovery, ResetPreservesNonzeroTruncatedSnapshots) {
 
 TEST_F(AuxiliaryRecovery, BackupRecoveryPreservesMetadataWithoutRestoringTokens) {
   const auto backup = input.string() + ".bak";
-  const auto snapshot = R"({"root":{"display_helper_engine":"v2","api_tokens":[{"hash":"older-api-token"}],"session_tokens":[{"hash":"older-session-token"}],"unknown":"unrecognized"}})";
+  const auto snapshot = R"({"root":{"last_notified_version":"v2","api_tokens":[{"hash":"older-api-token"}],"session_tokens":[{"hash":"older-session-token"}],"unknown":"unrecognized"}})";
   // An uninspectable primary must not be opened or replaced in backup mode.
   ASSERT_TRUE(fs::remove(input));
   ASSERT_TRUE(fs::create_directory(input));
@@ -827,7 +827,7 @@ TEST_F(AuxiliaryRecovery, BackupRecoveryPreservesMetadataWithoutRestoringTokens)
                      acceptance, "--confirm-separate-auxiliary-state", "--output", output.string()});
   };
   EXPECT_EQ(restore("--accept-token-and-metadata-loss"), 2);
-  write(backup, R"({"root":{"display_helper_engine":"v1"}})");
+  write(backup, R"({"root":{"last_notified_version":"v1"}})");
   EXPECT_EQ(restore("--accept-token-loss"), 2);
   EXPECT_FALSE(fs::exists(output));
   write(backup, snapshot);
@@ -838,7 +838,7 @@ TEST_F(AuxiliaryRecovery, BackupRecoveryPreservesMetadataWithoutRestoringTokens)
   EXPECT_EQ(read(output / "backup.original.json"), snapshot);
   const auto candidate = read(output / "vibeshine_state.reset.json");
   EXPECT_EQ(read(output / "vibeshine_state.reset.json.bak"), candidate);
-  EXPECT_EQ(json::parse(candidate), json::parse(R"({"root":{"display_helper_engine":"v2","api_tokens":[],"session_tokens":[]}})"));
+  EXPECT_EQ(json::parse(candidate), json::parse(R"({"root":{"last_notified_version":"v2","api_tokens":[],"session_tokens":[]}})"));
   const auto report = json::parse(read(output / "recovery.json"));
   EXPECT_EQ(report["primary_status"], "not_read");
   EXPECT_EQ(report["backup_sha256"], digest(snapshot));

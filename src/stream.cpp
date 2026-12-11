@@ -44,8 +44,6 @@ extern "C" {
 #include "control_peer_timeout.h"
 #include "crypto.h"
 #include "deferred_stream_start_policy.h"
-#include "display_device.h"
-#include "display_helper_integration.h"
 #include "globals.h"
 #include "hardware_metrics_session.h"
 #include "host_stats.h"
@@ -58,9 +56,6 @@ extern "C" {
 #include "host_stream_control.h"
 #include "platform/common.h"
 #include "process.h"
-#include "pyrowave_policy.h"
-#include "pyrowave_bandwidth.h"
-#include "pyrowave_protocol.h"
 #include "remote_display_topology.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
@@ -80,7 +75,6 @@ extern "C" {
 #include "video_adaptive_pacing.h"
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
-#include "webrtc_stream.h"
 #include "mic_stream.h"
 #include "platform/macos/virtual_display.h"
 #include "platform/macos/virtual_microphone.h"
@@ -293,20 +287,21 @@ namespace stream {
     // zero padding, such as AV1 (Sunshine extension).
     boost::endian::little_uint16_at lastPayloadLen;
 
-    // PyroWave (docs/pyrowave-protocol.md): the number of leading packets that hold
-    // the sequence header and the coarsest wavelet level, which a client cannot
-    // decode without. 0 when unknown and for other codecs (vibeshine extension).
-    boost::endian::little_uint16_at pyrowave_critical_packets;
+    // Reserved, always 0. Some clients read it as a PyroWave critical-packet count,
+    // which is 0 for the H.264, HEVC and AV1 streams this host sends.
+    boost::endian::little_uint16_at reserved;
   };
 
   static_assert(
     sizeof(video_short_frame_header_t) == 8,
     "Short frame header must be 8 bytes"
   );
-  static_assert(
-    sizeof(video_short_frame_header_t) == pyrowave::protocol::FRAME_HEADER_BYTES,
-    "PyroWave record alignment assumes the 8-byte short frame header"
-  );
+
+  // The short frame header, followed by the optional capture timestamp,
+  // precedes each frame's payload in its first packet.
+  constexpr std::size_t frame_header_bytes(bool capture_timing) {
+    return sizeof(video_short_frame_header_t) + (capture_timing ? sizeof(std::uint64_t) : 0);
+  }
 
   struct video_packet_raw_t {
     uint8_t *payload() {
@@ -319,23 +314,11 @@ namespace stream {
     NV_VIDEO_PACKET packet;
   };
 
-  // Each shard carries packetSize + MAX_RTP_HEADER_SIZE - sizeof(video_packet_raw_t)
-  // video payload bytes; PyroWave aligns its records to exactly that size.
-  static_assert(
-    sizeof(video_packet_raw_t) - MAX_RTP_HEADER_SIZE == pyrowave::protocol::SHARD_OVERHEAD_BYTES,
-    "PyroWave record alignment assumes 16 bytes of per-shard overhead"
-  );
-
   struct video_packet_enc_prefix_t {
     std::uint8_t iv[12];  // 12-byte IV is ideal for AES-GCM
     std::uint32_t frameNumber;
     std::uint8_t tag[16];
   };
-
-  static_assert(
-    MAX_RTP_HEADER_SIZE + 38 + 40 + 8 + sizeof(video_packet_enc_prefix_t) == pyrowave::policy::MAX_PACKET_WIRE_OVERHEAD_BYTES,
-    "PyroWave wire budget must reserve the sender's maximum packet overhead"
-  );
 
   struct audio_packet_t {
     RTP_PACKET rtp;
@@ -587,8 +570,6 @@ namespace stream {
     std::shared_ptr<void> display_power_guard;
     std::shared_ptr<void> audio_context_guard;
     std::shared_ptr<void> normal_display_capture;
-    std::optional<display_target::descriptor_t> exact_monitor_target;
-    std::shared_ptr<void> exact_target_hold;
     config_t config;
     int stream_fps = 0;
     int stream_fps_scaled = 0;
@@ -695,8 +676,6 @@ namespace stream {
       std::atomic_bool pcm_negotiation_warning_logged {false};
       std::array<std::atomic_bool, platf::MAX_GAMEPADS> pcm_send_success_logged {};
       std::array<std::atomic_bool, platf::MAX_GAMEPADS> pcm_send_failure_logged {};
-      std::array<std::atomic_bool, platf::MAX_GAMEPADS> vigem_rumble_send_success_logged {};
-      std::array<std::atomic_bool, platf::MAX_GAMEPADS> vigem_rumble_send_failure_logged {};
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;
     } control;
 
@@ -817,7 +796,6 @@ namespace stream {
     if (config.packetsize <= int(sizeof(video_packet_raw_t) - MAX_RTP_HEADER_SIZE)) {
       return {};
     }
-    const bool pyro = config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
     const auto block = std::size_t(config.packetsize) + MAX_RTP_HEADER_SIZE;
     const auto prefix = (config.encryptionFlagsEnabled & SS_ENC_VIDEO) ? sizeof(video_packet_enc_prefix_t) : 0;
     const auto fps = std::max({std::int64_t(config.monitor.framerate),
@@ -827,9 +805,9 @@ namespace stream {
       bitrate_override > 0 ? bitrate_override : config.monitor.bitrate,
       fps <= 4000 ? int(fps) : 4001,
       block - sizeof(video_packet_raw_t), block + prefix,
-      pyrowave::protocol::frame_header_bytes(config.capture_timing),
-      pyro ? std::max(config::stream.pyrowave_critical_fec_percentage, pyrowave::policy::MAX_DETAIL_FEC_PERCENTAGE) : config::stream.fec_percentage,
-      std::max(config.minRequiredFecPackets, pyro ? 2 : 0), pyro,
+      frame_header_bytes(config.capture_timing),
+      config::stream.fec_percentage,
+      std::max(config.minRequiredFecPackets, 0),
     });
   }
 
@@ -905,10 +883,6 @@ namespace stream {
       if (!session) {
         continue;
       }
-      const bool pyrowave_session = session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
-      if (pyrowave_session) {
-        continue;
-      }
       session->video.fec_percentage.store(clamped, std::memory_order_relaxed);
       ++updated;
     }
@@ -927,10 +901,6 @@ namespace stream {
     int updated = 0;
     for (auto *session : *ref->control_server._sessions) {
       if (!session) {
-        continue;
-      }
-      const bool pyrowave_session = session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
-      if (pyrowave_session) {
         continue;
       }
       {
@@ -1509,27 +1479,6 @@ namespace stream {
                            << "; peer channels=" << session->control.peer->channelCount
                            << "; result=" << result;
         }
-        if (!msg.from_vigem ||
-            msg.type != platf::gamepad_feedback_e::rumble ||
-            msg.id >= session->control.vigem_rumble_send_success_logged.size()) {
-          return;
-        }
-
-        if (!detail::claim_first_send_result_log(
-              result,
-              session->control.vigem_rumble_send_success_logged[msg.id],
-              session->control.vigem_rumble_send_failure_logged[msg.id]
-            )) {
-          return;
-        }
-
-        if (result == 0) {
-          BOOST_LOG(info) << "control_server.send() returned success after ENet accepted the packet into its outgoing queue for sending; ViGEm "sv
-                          << detail::format_client_relative_controller_index_field(msg.id);
-        } else {
-          BOOST_LOG(warning) << "control_server.send() returned failure for ViGEm rumble feedback; ENet queue acceptance was not reported; result="sv
-                             << result << "; "sv << detail::format_client_relative_controller_index_field(msg.id);
-        }
       }
     );
     if (send_result) {
@@ -1785,10 +1734,6 @@ namespace stream {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       saturating_add_relaxed(session->stats.idr_requests, 1u);
-      // Every PyroWave frame is intra-coded; the next frame already recovers.
-      if (session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT) {
-        return;
-      }
       session->video.idr_events->raise(true);
     });
 
@@ -1815,10 +1760,6 @@ namespace stream {
         << "firstFrame [" << firstFrame << ']' << std::endl
         << "lastFrame [" << lastFrame << ']';
 
-      // PyroWave frames reference nothing (see the IDR handler).
-      if (session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT) {
-        return;
-      }
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
 
@@ -2399,7 +2340,6 @@ namespace stream {
     // the frame leaves this process, independent of the average stream bitrate.
     logging::min_max_avg_periodic_logger<double> frame_burst_logger(debug, "Network: frame send burst", "ms");
     logging::min_max_avg_periodic_logger<double> frame_burst_rate_logger(debug, "Network: frame send burst rate (100+ packets)", "Mbps");
-    logging::min_max_avg_periodic_logger<double> detail_fec_coverage_logger(debug, "PyroWave: detail packets protected", "%");
     auto next_burst_detail_log = std::chrono::steady_clock::now();
     struct video_send_failed_t {
       bool cancelled;
@@ -2436,13 +2376,6 @@ namespace stream {
       std::chrono::steady_clock::time_point window_started;
       unsigned lines = 0;
       unsigned suppressed = 0;
-      // Last logged PyroWave pacing source: link bps and platform interface ID.
-      std::optional<std::pair<std::uint64_t, std::uint64_t>> logged_pacing;
-      std::chrono::steady_clock::time_point last_pacing_log {};
-      std::chrono::steady_clock::time_point last_route_check {};
-      std::uint64_t cached_link_bps = 0;
-      std::uint64_t cached_interface_id = 0;
-      std::string cached_link_alias = "unavailable";
       session_history::policy::transit_jitter_tracker_t transit_jitter;
     };
     std::unordered_map<session_t *, wire_timeline_state_t> wire_timeline_by_session;
@@ -2517,8 +2450,7 @@ namespace stream {
 
       video_short_frame_header_t frame_header = {};
       boost::endian::little_uint64_at capture_timestamp {};
-      static_assert(sizeof(capture_timestamp) == pyrowave::protocol::CAPTURE_TIMING_BYTES);
-      const auto frame_header_size = pyrowave::protocol::frame_header_bytes(session->config.capture_timing);
+      const auto frame_header_size = frame_header_bytes(session->config.capture_timing);
       frame_header.headerType = 0x01;  // Short header type
       frame_header.frameType = packet->is_idr()                     ? 2 :
                                packet->after_ref_frame_invalidation ? 5 :
@@ -2550,14 +2482,9 @@ namespace stream {
         session->stats.last_encode_latency_us10.store(0, std::memory_order_relaxed);
       }
 
-      // PyroWave frames are all intra-coded, so a lost frame costs one frame and never a
-      // recovery keyframe, and the client decodes a frame that lost only finer detail.
-      // Critical shards receive baseline parity. Stable pictures at low cadence
-      // may also protect detail, bounded by unused bitrate and FEC block capacity.
-      const bool pyrowave_session = session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
       const int session_fec_percentage = session->video.fec_percentage.load(std::memory_order_relaxed);
-      const bool adaptive_pacing_on = !pyrowave_session && session->video.adaptive_pacing_enabled.load(std::memory_order_acquire);
-      auto fecPercentage = pyrowave_session ? 0 : session_fec_percentage;
+      const bool adaptive_pacing_on = session->video.adaptive_pacing_enabled.load(std::memory_order_acquire);
+      auto fecPercentage = session_fec_percentage;
       if (adaptive_pacing_on) {
         session->stats.wire_frame_index.store(packet->frame_index(), std::memory_order_relaxed);
       }
@@ -2568,10 +2495,6 @@ namespace stream {
 
       // The frame header precedes the frame in the first packet
       const std::size_t total_shards = (frame_header_size + payload.size() + payload_blocksize - 1) / payload_blocksize;
-      const std::size_t critical_shards = pyrowave_session && packet->pyrowave_critical_bytes ?
-                                            std::min(total_shards, (frame_header_size + packet->pyrowave_critical_bytes + payload_blocksize - 1) / payload_blocksize) :
-                                            0;
-      frame_header.pyrowave_critical_packets = std::uint16_t(std::min<std::size_t>(critical_shards, std::numeric_limits<std::uint16_t>::max()));
 
       std::array<char, sizeof(frame_header) + sizeof(capture_timestamp)> frame_header_bytes;
       std::memcpy(frame_header_bytes.data(), &frame_header, sizeof(frame_header));
@@ -2584,94 +2507,54 @@ namespace stream {
       payload = std::string_view {(char *) payload_new.data(), payload_new.size()};
 
       // There are 2 bits for FEC block count for a maximum of 4 FEC blocks
-      constexpr auto MAX_FEC_BLOCKS = pyrowave::protocol::MAX_FEC_BLOCKS;
+      constexpr std::size_t MAX_FEC_BLOCKS = 4;
 
       std::array<std::string_view, MAX_FEC_BLOCKS> fec_blocks;
       std::array<int, MAX_FEC_BLOCKS> fec_block_percentages {};
       std::size_t fec_blocks_needed = 0;
-      // The client asks for at least 2 parity shards; PyroWave's critical block always has them.
-      const std::size_t min_parity_shards = pyrowave_session ?
-                                              std::max<std::size_t>(2, std::size_t(std::max(session->config.minRequiredFecPackets, 0))) :
-                                              std::size_t(std::max(session->config.minRequiredFecPackets, 0));
+      const std::size_t min_parity_shards = std::size_t(std::max(session->config.minRequiredFecPackets, 0));
 
-      if (pyrowave_session) {
-        auto plan = pyrowave::policy::plan_fec_blocks(total_shards, critical_shards, config::stream.pyrowave_critical_fec_percentage, min_parity_shards);
-        if (packet->pyrowave_detail_fec_percentage > 0 && critical_shards) {
-          std::size_t baseline_packets = total_shards;
-          for (const auto &block : plan) {
-            baseline_packets += pyrowave::policy::parity_shards(block.data_shards, block.fec_percentage, min_parity_shards);
-          }
-          const auto wire_bytes = blocksize + 38 + (session->video.peer.address().is_v6() ? 40 : 20) + 8 +
-                                  (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
-          const auto packet_budget = packet->pyrowave_frame_wire_budget / wire_bytes;
-          if (packet_budget > baseline_packets) {
-            plan = pyrowave::policy::plan_fec_blocks(total_shards, critical_shards, config::stream.pyrowave_critical_fec_percentage,
-                                                   min_parity_shards, packet->pyrowave_detail_fec_percentage, packet_budget - baseline_packets);
-          }
+      // The max number of data shards per block is found by solving this system of equations for D:
+      // D = 255 - P
+      // P = D * F
+      // which results in the solution:
+      // D = 255 / (1 + F)
+      // multiplied by 100 since F is the percentage as an integer:
+      // D = (255 * 100) / (100 + F)
+      auto max_data_shards_per_fec_block = (DATA_SHARDS_MAX * 100) / (100 + fecPercentage);
+
+      // Compute the number of FEC blocks needed for this frame using the block size and max shards
+      auto max_data_per_fec_block = max_data_shards_per_fec_block * blocksize;
+      fec_blocks_needed = (payload.size() + (max_data_per_fec_block - 1)) / max_data_per_fec_block;
+
+      // If the number of FEC blocks needed exceeds the protocol limit, turn off FEC for this frame.
+      // For normal FEC percentages, this should only happen for enormous frames (over 800 packets at 20%).
+      if (fec_blocks_needed > MAX_FEC_BLOCKS) {
+        BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks)"sv;
+        fecPercentage = 0;
+        fec_blocks_needed = MAX_FEC_BLOCKS;
+      }
+
+      // Align individual FEC blocks to blocksize
+      auto unaligned_size = payload.size() / fec_blocks_needed;
+      auto aligned_size = ((unaligned_size + (blocksize - 1)) / blocksize) * blocksize;
+
+      // If we exceed the 10-bit FEC packet index (which means our frame exceeded 4096 packets),
+      // the frame will be unrecoverable. Log an error for this case.
+      if (aligned_size / blocksize >= 1024) {
+        BOOST_LOG(error) << "Encoder produced a frame too large to send! Is the encoder broken? (needed "sv << (aligned_size / blocksize) << " packets)"sv;
+      }
+
+      // Split the data into aligned FEC blocks
+      for (std::size_t x = 0; x < fec_blocks_needed; ++x) {
+        if (x == fec_blocks_needed - 1) {
+          // The last block must extend to the end of the payload
+          fec_blocks[x] = payload.substr(x * aligned_size);
+        } else {
+          // Earlier blocks just extend to the next block offset
+          fec_blocks[x] = payload.substr(x * aligned_size, aligned_size);
         }
-        std::size_t protected_shards = 0;
-        for (const auto &block : plan) {
-          if (block.fec_percentage > 0) {
-            protected_shards += block.data_shards;
-          }
-        }
-        detail_fec_coverage_logger.collect_and_log(total_shards > critical_shards && protected_shards >= critical_shards ?
-                                                   100.0 * (protected_shards - critical_shards) / (total_shards - critical_shards) : 0.0);
-
-        std::size_t offset = 0;
-        for (const auto &block : plan) {
-          if (block.data_shards > pyrowave::policy::MAX_FEC_BLOCK_SHARDS) {
-            BOOST_LOG(error) << "PyroWave frame too large to send ("sv << total_shards << " packets)"sv;
-          }
-          const bool last = fec_blocks_needed + 1 == plan.size();
-          fec_blocks[fec_blocks_needed] = last ? payload.substr(offset) : payload.substr(offset, block.data_shards * blocksize);
-          fec_block_percentages[fec_blocks_needed] = block.fec_percentage;
-          offset += block.data_shards * blocksize;
-          ++fec_blocks_needed;
-        }
-      } else {
-        // The max number of data shards per block is found by solving this system of equations for D:
-        // D = 255 - P
-        // P = D * F
-        // which results in the solution:
-        // D = 255 / (1 + F)
-        // multiplied by 100 since F is the percentage as an integer:
-        // D = (255 * 100) / (100 + F)
-        auto max_data_shards_per_fec_block = (DATA_SHARDS_MAX * 100) / (100 + fecPercentage);
-
-        // Compute the number of FEC blocks needed for this frame using the block size and max shards
-        auto max_data_per_fec_block = max_data_shards_per_fec_block * blocksize;
-        fec_blocks_needed = (payload.size() + (max_data_per_fec_block - 1)) / max_data_per_fec_block;
-
-        // If the number of FEC blocks needed exceeds the protocol limit, turn off FEC for this frame.
-        // For normal FEC percentages, this should only happen for enormous frames (over 800 packets at 20%).
-        if (fec_blocks_needed > MAX_FEC_BLOCKS) {
-          BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks)"sv;
-          fecPercentage = 0;
-          fec_blocks_needed = MAX_FEC_BLOCKS;
-        }
-
-        // Align individual FEC blocks to blocksize
-        auto unaligned_size = payload.size() / fec_blocks_needed;
-        auto aligned_size = ((unaligned_size + (blocksize - 1)) / blocksize) * blocksize;
-
-        // If we exceed the 10-bit FEC packet index (which means our frame exceeded 4096 packets),
-        // the frame will be unrecoverable. Log an error for this case.
-        if (aligned_size / blocksize >= 1024) {
-          BOOST_LOG(error) << "Encoder produced a frame too large to send! Is the encoder broken? (needed "sv << (aligned_size / blocksize) << " packets)"sv;
-        }
-
-        // Split the data into aligned FEC blocks
-        for (std::size_t x = 0; x < fec_blocks_needed; ++x) {
-          if (x == fec_blocks_needed - 1) {
-            // The last block must extend to the end of the payload
-            fec_blocks[x] = payload.substr(x * aligned_size);
-          } else {
-            // Earlier blocks just extend to the next block offset
-            fec_blocks[x] = payload.substr(x * aligned_size, aligned_size);
-          }
-          fec_block_percentages[x] = fecPercentage;
-        }
+        fec_block_percentages[x] = fecPercentage;
       }
 
       decltype(fec_blocks)::iterator
@@ -2682,7 +2565,7 @@ namespace stream {
       // The existing batch-only option preserves its deadline behavior; group
       // pacing is a separate opt-in so saved configurations remain compatible.
       std::size_t pacing_frame_packets = total_shards;
-      if (!pyrowave_session && (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit)) {
+      if (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit) {
         pacing_frame_packets = 0;
         for (std::size_t x = 0; x < fec_blocks_needed; ++x) {
           const auto data_shards = (fec_blocks[x].size() + blocksize - 1) / blocksize;
@@ -2710,7 +2593,7 @@ namespace stream {
           pacing_ceiling, blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0));
         size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
         ratecontrol_packets_in_1ms = std::max<size_t>(1, ratecontrol_packets_in_1ms);
-        if (!pyrowave_session) {
+        {
           const auto &monitor = session->config.monitor;
           const auto datagram_bytes = blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           const auto demand_bps = pacing::nominal_wire_demand_bps(
@@ -2729,57 +2612,7 @@ namespace stream {
           continue;
         }
         std::optional<pacing::packet_pace_t> adaptive_pace;
-        if (pyrowave_session) {
-          // Refresh the actual route periodically. Socket/interface discovery and
-          // sysfs reads must not block the send path on every frame.
-          // This is local link capacity, not an estimate of downstream bottlenecks.
-          const char *link_interface_kind = "interface";
-          if (wire_timeline_state.last_route_check == std::chrono::steady_clock::time_point {} ||
-              packet_pop_timestamp - wire_timeline_state.last_route_check >= 2s) {
-            wire_timeline_state.last_route_check = packet_pop_timestamp;
-            wire_timeline_state.cached_link_bps = 0;
-            wire_timeline_state.cached_interface_id = 0;
-            wire_timeline_state.cached_link_alias = "unavailable";
-          }
-          const auto link_bps = pyrowave::bandwidth::pacing_link_bps(
-            wire_timeline_state.cached_link_bps, session->config.monitor.pyrowave_peer_link_bps);
-          const auto link_interface_id = wire_timeline_state.cached_interface_id;
-          const auto &monitor = session->config.monitor;
-          const auto stream_kbps = session->video.pacing_bitrate_kbps.load(std::memory_order_relaxed);
-          // Ethernet header/FCS/preamble/interpacket gap, IP header, UDP header,
-          // plus the optional encrypted-video prefix all occupy link time.
-          const auto ip_header_bytes = session->video.peer.address().is_v6() ? 40u : 20u;
-          const auto wire_bytes = blocksize + 38 + ip_header_bytes + 8 +
-                                  (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
-          ratecontrol_packets_in_1ms = pyrowave::policy::pacing_packets_per_ms(
-            link_bps, stream_kbps, payload_blocksize, wire_bytes,
-            packet->data_size() + frame_header_size, monitor.framerate, monitor.pyrowave_peer_pace_bps
-          );
-          // Keep the adaptive rate intact. The cumulative deadline below takes
-          // the slower of this rate and the exact operator bit-time ceiling.
-          const auto reported_packets_per_ms = pacing_ceiling > 0 ?
-            std::min(double(ratecontrol_packets_in_1ms), double(pacing_ceiling) / 8 / (blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0))) :
-            double(ratecontrol_packets_in_1ms);
-          const std::pair pacing_source {link_bps, link_interface_id};
-          // Route probes can alternate between a link speed and the fallback on
-          // successive refreshes. Rate-limit changes without logging each probe.
-          if (wire_timeline_state.logged_pacing != pacing_source &&
-              (wire_timeline_state.last_pacing_log == std::chrono::steady_clock::time_point {} ||
-               packet_pop_timestamp - wire_timeline_state.last_pacing_log >= 30s)) {
-            wire_timeline_state.logged_pacing = pacing_source;
-            wire_timeline_state.last_pacing_log = packet_pop_timestamp;
-            BOOST_LOG(info) << "PyroWave pacing: "sv << session->localAddress << " -> "sv << session->video.peer.address()
-                            << " via "sv << wire_timeline_state.cached_link_alias << ", " << link_interface_kind << ' ' << link_interface_id
-                            << ", routed_link_bps "sv << link_bps << (link_bps ? "" : " (fallback: frame/bitrate demand)")
-                            << ", "sv << reported_packets_per_ms << " packets/ms at "sv << wire_bytes << " wire bytes ("sv
-                            << reported_packets_per_ms * wire_bytes * 8 / 1000 << " Mbps), payload "sv << payload_blocksize
-                            << " bytes, stream "sv << stream_kbps << " kbps at "sv << monitor.framerate << " fps, pace "sv
-                            << (monitor.pyrowave_peer_pace_bps ?
-                                  "client-calibrated " + std::to_string(monitor.pyrowave_peer_pace_bps / 1'000'000) + " Mbps" :
-                                  std::string("default 80% of link"))
-                            << (pacing_ceiling > 0 ? ", operator UDP ceiling " + std::to_string(pacing_ceiling) + " kbps" : std::string {});
-          }
-        } else if (adaptive_pacing_on) {
+        if (adaptive_pacing_on) {
           // The ceiling is today's fixed pace, so a stream that settles at it
           // behaves exactly as with the option off.
           const auto &monitor = session->config.monitor;
@@ -2827,7 +2660,7 @@ namespace stream {
           ratecontrol_packets_in_1ms = adaptive_pace->packets_per_ms;
         }
 
-        if (!pyrowave_session && (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit)) {
+        if (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit) {
           const auto &monitor = session->config.monitor;
           const auto stream_kbps = session->video.pacing_bitrate_kbps.load(std::memory_order_relaxed);
           const auto ip_header_bytes = session->video.peer.address().is_v6() ? 40u : 20u;
@@ -2845,7 +2678,7 @@ namespace stream {
         }
 
         std::optional<pacing::packet_pace_t> ordinary_group_pace;
-        if (!pyrowave_session && config::stream.pacing_group_demand_limit) {
+        if (config::stream.pacing_group_demand_limit) {
           ordinary_group_pace = pacing::packet_pace_t::fixed(ordinary_batch_quantum_packets);
           ratecontrol_packets_in_1ms = adaptive_pace ?
             std::min(ratecontrol_packets_in_1ms, ordinary_batch_quantum_packets) : ordinary_batch_quantum_packets;
@@ -2860,10 +2693,8 @@ namespace stream {
         size_t max_batch_size_bytes = 64 * 1024;
         const auto prefix_size = session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0;
         const auto datagram_size = blocksize + prefix_size;
-        max_batch_size_bytes = pyrowave_session ?
-                                 std::min(max_batch_size_bytes, ratecontrol_packets_in_1ms * datagram_size) :
-                                 std::min<size_t>(max_batch_size_bytes, (size_t) config::stream.video_max_batch_size_kb * 1024);
-        if (!pyrowave_session && (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit)) {
+        max_batch_size_bytes = std::min<size_t>(max_batch_size_bytes, (size_t) config::stream.video_max_batch_size_kb * 1024);
+        if (config::stream.pacing_batch_demand_limit || config::stream.pacing_group_demand_limit) {
           max_batch_size_bytes = pacing::max_batch_bytes(max_batch_size_bytes, ordinary_batch_quantum_packets, datagram_size);
         }
         if (adaptive_pacing_on) {
@@ -2886,7 +2717,7 @@ namespace stream {
             return automatic_delay;
           }
           const auto capped_delay = std::chrono::nanoseconds(video_pacing_delay_ns(packets_sent, datagram_size, pacing_ceiling));
-          return (pyrowave_session || adaptive_pace || ordinary_group_pace) ? std::max(automatic_delay, capped_delay) : capped_delay;
+          return (adaptive_pace || ordinary_group_pace) ? std::max(automatic_delay, capped_delay) : capped_delay;
         };
 
         // Don't ignore the last ratecontrol group of the previous frame
@@ -2906,13 +2737,6 @@ namespace stream {
         }
         using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
         const uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
-
-        // PyroWave record framing: flag the shards that start with a record, where a
-        // client that lost a record header resumes parsing.
-        const auto record_starts = critical_shards ?
-                                     pyrowave::policy::record_start_shards({packet->data(), packet->data_size()}, payload_blocksize, frame_header_size) :
-                                     std::vector<bool> {};
-        std::size_t block_first_shard = 0;
 
         // Send burst diagnostics for frame_burst_logger.
         std::optional<std::chrono::steady_clock::time_point> burst_first_send;
@@ -2939,9 +2763,6 @@ namespace stream {
             inspect->packet.flags = FLAG_CONTAINS_PIC_DATA;
             if (x == 0) {
               inspect->packet.flags |= FLAG_SOF;
-            }
-            if (block_first_shard + x < record_starts.size() && record_starts[block_first_shard + x]) {
-              inspect->packet.extraFlags |= pyrowave::protocol::EXTRA_FLAG_RECORD_START;
             }
             if (x == packets - 1) {
               inspect->packet.flags |= FLAG_EOF;
@@ -3134,7 +2955,6 @@ namespace stream {
                              << (packet->after_ref_frame_invalidation ? " RFI" : "");
 
           ++blockIndex;
-          block_first_shard += shards.data_shards;
           lowseq += shards.size();
         });
 
@@ -3156,7 +2976,7 @@ namespace stream {
                                            std::to_string(ratecontrol_pace.applied_bps() / 1'000) + " kbps, bursts up to " +
                                              std::to_string(ratecontrol_packets_in_1ms) + " packets" :
                                            std::to_string(pacing_ceiling > 0 ?
-                                             (pyrowave_session ? std::min(double(ratecontrol_packets_in_1ms), double(pacing_ceiling) / 8 / datagram_size) : double(pacing_ceiling) / 8 / datagram_size) :
+                                             double(pacing_ceiling) / 8 / datagram_size :
                                              double(ratecontrol_packets_in_1ms)) + " packets/ms";
               BOOST_LOG(debug) << "Network: frame "sv << packet->frame_index() << " send burst "sv << burst_ms << " ms for "sv
                                << ratecontrol_frame_packets_sent << " packets ("sv << burst_bytes << " UDP payload bytes, "sv
@@ -3671,7 +3491,6 @@ namespace stream {
 
   namespace session {
     std::atomic_uint running_sessions;
-    std::atomic_uint frame_limiter_sessions;
     std::atomic_uint teardown_sessions;
     std::atomic_uint cleanup_reservations;
     bool shared_platform_started;
@@ -3690,23 +3509,17 @@ namespace stream {
 
     bool has_capture_runtime_owner(const shared_runtime_finalize_context_t &context) {
       const auto rtsp_teardown_count = teardown_sessions.load(std::memory_order_acquire);
-      const auto webrtc_teardown_count = webrtc_stream::teardown_session_count();
       const bool other_rtsp_teardown =
         rtsp_teardown_count > (context.ignore_current_rtsp_teardown ? 1U : 0U);
-      const bool other_webrtc_teardown =
-        webrtc_teardown_count > (context.ignore_current_webrtc_teardown ? 1U : 0U);
 
       return rtsp_stream::has_pending_launch_or_startup() ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              running_sessions.load(std::memory_order_acquire) != 0 ||
-             other_rtsp_teardown ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             other_webrtc_teardown;
+             other_rtsp_teardown;
     }
 
     bool has_shared_runtime_owner(const shared_runtime_finalize_context_t &context) {
-      return display_target::leases().protected_output() || has_capture_runtime_owner(context) ||
+      return has_capture_runtime_owner(context) ||
              remote_display_topology::instance().managed_client_identity_count() != 0;
     }
 
@@ -3764,7 +3577,7 @@ namespace stream {
 
       const bool capture_runtime_owned = has_capture_runtime_owner(context);
 
-      if (display_target::leases().protected_output() || capture_runtime_owned || topology.managed_client_identity_count() != 0) {
+      if (capture_runtime_owned || topology.managed_client_identity_count() != 0) {
         return false;
       }
 
@@ -3786,9 +3599,6 @@ namespace stream {
       [[maybe_unused]] const bool keep_virtual_display_due_to_pause =
         is_paused && !display_restore_requested && paused_timeout_secs == 0;
 
-      if (display_restore_requested) {
-        (void) display_helper_integration::revert();
-      }
       if (!is_paused || display_restore_requested) {
         platf::macos_virtual_display::end_pause_hold();
       }
@@ -3943,9 +3753,8 @@ namespace stream {
       // Watchdog coverage ends with the thread joins, which are the unbounded and
       // unrecoverable part. Everything below waits on the process-wide lifecycle
       // gate, which other threads legitimately hold for much longer than
-      // kJoinDeadline: proc_t::terminate() blocks per undo command, nvhttp
-      // launch/resume runs execute() plus two encoder probes under it, and the
-      // WebRTC start holds it across a 15s apply-verification budget. This path
+      // kJoinDeadline: proc_t::terminate() blocks per undo command, and nvhttp
+      // launch/resume runs execute() plus two encoder probes under it. This path
       // also calls proc::proc.pause(true) under that gate, which with
       // terminate_on_pause runs the same multi-second terminate() inline.
       // Trapping on any of that is a false positive that would kill every other
@@ -3994,8 +3803,6 @@ namespace stream {
       // The app may already have exited, but its output must survive until
       // this capture has joined and released every encoder/conversion import.
       session.normal_display_capture.reset();
-      session.config.monitor.capture_target_valid = {};
-      session.exact_target_hold.reset();
       remote_display_topology::instance().release_drained_normal_game_identities();
       nvhttp::reconcile_remote_monitor_owners();
 
@@ -4024,18 +3831,12 @@ namespace stream {
       });
       teardown_reservation.disable();
 
-      [[maybe_unused]] const bool last_frame_limiter_session =
-        !session.secondary_game_client && !session.config.monitor.input_only && --frame_limiter_sessions == 0;
       const bool last_rtsp_session = --running_sessions == 0;
       host_stats::rtsp_session_ended();
       bool finalized_shared_runtime = false;
       if (last_rtsp_session) {
-        webrtc_stream::set_rtsp_sessions_active(false);
         const bool rtsp_pending = rtsp_stream::has_pending_launch_or_startup();
-        const bool webrtc_active =
-          webrtc_stream::has_active_or_pending_sessions() ||
-          webrtc_stream::has_teardown_in_progress();
-        if (!rtsp_pending && !webrtc_active) {
+        if (!rtsp_pending) {
           proc::proc.pause(true);
         }
         const bool is_paused = proc::proc.current_app_id() > 0;
@@ -4135,18 +3936,10 @@ namespace stream {
       // The capture thread starts from the negotiated settings. Runtime changes
       // can arrive as soon as the session is published and use bitrate_events.
       auto monitor = session.config.monitor;
-      const bool pyrowave_session = monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
-      const auto pacing_bitrate_kbps = pyrowave_session ?
-                                         (monitor.client_requested_bitrate > 0 ? monitor.client_requested_bitrate : monitor.bitrate) :
-                                         (monitor.bitrate > 0 ? monitor.bitrate : monitor.client_requested_bitrate);
+      const auto pacing_bitrate_kbps = monitor.bitrate > 0 ? monitor.bitrate : monitor.client_requested_bitrate;
       session.video.pacing_bitrate_kbps.store(pacing_bitrate_kbps, std::memory_order_relaxed);
-      if (pyrowave_session) {
-        session.video.bitrate_limit_kbps = monitor.pyrowave_link_bitrate_limit_kbps > 0 ?
-                                             monitor.pyrowave_link_bitrate_limit_kbps : std::numeric_limits<int>::max();
-      }
       session.video.fec_percentage.store(std::clamp(config::stream.fec_percentage, 0, 255), std::memory_order_relaxed);
-      // PyroWave keeps its own pacing; the controller only serves ordinary video.
-      const bool initial_adaptive_pacing = config::stream.host_adaptive_pacing && !pyrowave_session;
+      const bool initial_adaptive_pacing = config::stream.host_adaptive_pacing;
       session.video.adaptive_pacing_enabled.store(initial_adaptive_pacing, std::memory_order_relaxed);
       session.video.adaptive_pacing = pacing::adaptive_pacing_t {initial_adaptive_pacing};
 
@@ -4237,23 +4030,10 @@ namespace stream {
 
       // If this is the first session, invoke the platform callbacks
       const bool first_rtsp_session = ++running_sessions == 1;
-      const bool first_frame_limiter_session =
-        !session.secondary_game_client && !session.config.monitor.input_only &&
-        ++frame_limiter_sessions == 1;
       host_stats::rtsp_session_started();
-      if (first_rtsp_session || first_frame_limiter_session) {
-        if (first_rtsp_session) {
-          if (!webrtc_stream::has_active_or_pending_sessions()) {
-            webrtc_stream::set_rtsp_capture_config(session.config.monitor, session.config.audio);
-          }
-          webrtc_stream::set_rtsp_sessions_active(true);
-        }
-        if (first_rtsp_session) {
-          session::start_shared_platform_if_needed();
-        }
-        if (first_rtsp_session) {
-          proc::proc.resume();
-        }
+      if (first_rtsp_session) {
+        session::start_shared_platform_if_needed();
+        proc::proc.resume();
       }
 
       if (!session.do_cmds.empty()) {
@@ -4321,13 +4101,6 @@ namespace stream {
       session->remote_role = launch_session.role;
       session->remote_role_generation = launch_session.role_generation;
       session->monitor_profile_uuid = launch_session.monitor_profile_uuid;
-      session->exact_monitor_target = launch_session.exact_monitor_target;
-      session->exact_target_hold = launch_session.exact_target_hold;
-      if (session->exact_target_hold) {
-        if (!remote_session::exact_target_still_valid(session->exact_target_hold)) throw std::runtime_error("The retained exact target is missing or its mode changed");
-        session->config.monitor.capture_target_valid = [hold = session->exact_target_hold] { return remote_session::exact_target_still_valid(hold); };
-      }
-      if (session->exact_monitor_target && !session->exact_target_hold) return nullptr;
       session->input_only =
         launch_session.input_only || launch_session.role == remote_session::role_e::input;
       session->audio_disabled =

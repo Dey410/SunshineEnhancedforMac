@@ -43,8 +43,6 @@ namespace proc {
 
   struct active_session_guard_t {
     bool has_active_app {false};
-    bool uses_playnite {false};
-    std::string playnite_id;
     std::string client_uuid;
     std::uint64_t normal_vdd_identity_token {0};
     std::chrono::steady_clock::time_point launch_started_at {};
@@ -113,7 +111,6 @@ namespace proc {
       bool stream_lifecycle_lock_held = false,
       bool config_read_gate_held = false
     );
-    bool last_run_app_frame_gen_limiter_fix() const;
     bool is_launch_deferred() const;
     bool has_trackable_running_app() const;
     bool foreground_window_matches_running_app();

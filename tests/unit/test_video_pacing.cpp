@@ -170,13 +170,6 @@ TEST(VideoPacingTests, SharedCapacityAdmissionIsAtomicAtTheBoundary) {
   EXPECT_EQ(used, 1'000'000'000u);
 }
 
-TEST(VideoPacingTests, IndependentCriticalDetailBlocksAreConservativelyReserved) {
-  auto pyro = demand(50);
-  pyro.independent_fec_blocks = true;
-  const auto plan = stream::video_pacing_reservation(10000000, pyro);
-  EXPECT_GE(plan.packets_per_second, stream::video_pacing_reservation(10000000, demand(50)).packets_per_second);
-}
-
 TEST(VideoPacingTests, InvalidAndExtremeInputsDoNotOverflowOrConsumeCapacity) {
   for (const int fps : {0, -1, 4001, INT_MAX}) {
     EXPECT_FALSE(stream::video_pacing_reservation(200000, demand(20, fps)).admissible);

@@ -54,7 +54,6 @@ namespace {
   #include "logging.h"
   #include "network.h"
   #include "platform/common.h"
-  #include "platform/windows/service_constants.h"
   #include "process.h"
   #include "src/entry_handler.h"
   #include "system_tray_lifecycle.h"
@@ -401,25 +400,6 @@ namespace system_tray {
       tray.notification_text = s_client_text.c_str();
       tray.notification_icon = TRAY_ICON;
       tray.tooltip = PROJECT_NAME;
-      tray_update(&tray);
-    });
-  }
-
-  void update_tray_vigem_missing() {
-    run_on_tray_thread([]() {
-      tray.notification_title = nullptr;
-      tray.notification_text = nullptr;
-      tray.notification_cb = nullptr;
-      tray.notification_icon = nullptr;
-      tray.icon = TRAY_ICON;
-
-      tray.notification_title = "Gamepad Input Unavailable";
-      tray.notification_text = "ViGEm is not installed. Click for setup info";
-      tray.notification_icon = TRAY_ICON;
-      tray.tooltip = PROJECT_NAME;
-      tray.notification_cb = []() {
-        launch_ui("/");
-      };
       tray_update(&tray);
     });
   }
