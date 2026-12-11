@@ -20,6 +20,26 @@ import Testing
     #expect(seen.request?.value(forHTTPHeaderField: "Accept") == "application/json")
   }
 
+  @Test func updateStatusReportsAnUnavailableReleaseFeed() async throws {
+    // A private repository answers 404: the service says so instead of reporting no newer release.
+    let client = StubProtocol.client { request, _ in
+      #expect(request.url?.path == "/api/updates/status")
+      return .init(body: #"{"status":true,"current_version":"1.0.0","checking":false,"latest_release":null,"latest_prerelease":null,"last_check":"unavailable"}"#)
+    }
+    let update = try await client.updateStatus()
+    #expect(update.lastCheck == .unavailable)
+    #expect(update.latestRelease == nil)
+  }
+
+  @Test func updateStatusFromAnOlderServiceHasNoCheckResult() async throws {
+    let client = StubProtocol.client { _, _ in
+      .init(body: #"{"current_version":"1.0.0","checking":false,"last_check":"something-new"}"#)
+    }
+    #expect(try await client.updateStatus().lastCheck == nil)
+    let older = StubProtocol.client { _, _ in .init(body: #"{"current_version":"1.0.0"}"#) }
+    #expect(try await older.updateStatus().lastCheck == nil)
+  }
+
   @Test func missingStatusFieldsHaveDefaults() async throws {
     let client = StubProtocol.client { _, _ in .init(body: "{}") }
     #expect(try await client.sessionStatus() == SessionStatus())

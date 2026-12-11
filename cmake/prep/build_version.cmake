@@ -8,17 +8,11 @@
 # holds however the file is included.
 get_filename_component(SUNSHINE_VERSION_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
-if(DEFINED ENV{BRANCH})
-    set(GITHUB_BRANCH $ENV{BRANCH})
-endif()
 if(DEFINED ENV{BUILD_VERSION} AND NOT "$ENV{BUILD_VERSION}" STREQUAL "")  # cmake-lint: disable=W0106
     set(BUILD_VERSION $ENV{BUILD_VERSION})
 endif()
 if(DEFINED ENV{CLONE_URL})
     set(GITHUB_CLONE_URL $ENV{CLONE_URL})
-endif()
-if(DEFINED ENV{COMMIT})
-    set(GITHUB_COMMIT $ENV{COMMIT})
 endif()
 if(DEFINED ENV{TAG})
     set(GITHUB_TAG $ENV{TAG})
@@ -217,35 +211,6 @@ if(PROJECT_VERSION_NUMERIC STREQUAL "0.0.0" AND NOT SUNSHINE_ENHANCED_ALLOW_ZERO
         "developer-only probes may opt in with -DSUNSHINE_ENHANCED_ALLOW_ZERO_VERSION=ON.")
 endif()
 
-# Propagate branch information as a compile definition if available.
-# CI builds define BRANCH env var; local builds derive GIT_DESCRIBE_BRANCH above.
-if(DEFINED GIT_DESCRIBE_BRANCH AND NOT GIT_DESCRIBE_BRANCH STREQUAL "")
-    set(PROJECT_VERSION_BRANCH "${GIT_DESCRIBE_BRANCH}")
-elseif(DEFINED GITHUB_BRANCH AND NOT GITHUB_BRANCH STREQUAL "")
-    set(PROJECT_VERSION_BRANCH "${GITHUB_BRANCH}")
-elseif(DEFINED ENV{BRANCH} AND NOT $ENV{BRANCH} STREQUAL "")
-    set(PROJECT_VERSION_BRANCH "$ENV{BRANCH}")
-else()
-    set(PROJECT_VERSION_BRANCH "unknown")
-endif()
-
-# Ensure we always have a commit hash for comparison logic in the UI.
-# Prefer the CI provided env COMMIT. If not present, fall back to querying git directly.
-if((NOT DEFINED GITHUB_COMMIT) OR (GITHUB_COMMIT STREQUAL ""))
-    if(GIT_EXECUTABLE)
-        execute_process(
-            COMMAND ${GIT_EXECUTABLE} rev-parse HEAD
-            OUTPUT_VARIABLE GIT_FULL_COMMIT
-            RESULT_VARIABLE GIT_FULL_COMMIT_ERROR_CODE
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            WORKING_DIRECTORY "${SUNSHINE_VERSION_REPO_ROOT}"
-        )
-        if(NOT GIT_FULL_COMMIT_ERROR_CODE)
-            set(GITHUB_COMMIT "${GIT_FULL_COMMIT}")
-        endif()
-    endif()
-endif()
-
 # set date variables (defaults; will be auto-resolved below)
 set(PROJECT_YEAR "1990")
 set(PROJECT_MONTH "01")
@@ -316,8 +281,8 @@ list(APPEND SUNSHINE_DEFINITIONS PROJECT_VERSION_MINOR="${PROJECT_VERSION_MINOR}
 list(APPEND SUNSHINE_DEFINITIONS PROJECT_VERSION_PATCH="${PROJECT_VERSION_PATCH}")
 list(APPEND SUNSHINE_DEFINITIONS PROJECT_VERSION_PRERELEASE="${PROJECT_VERSION_PRERELEASE}")
 list(APPEND SUNSHINE_DEFINITIONS PROJECT_BUILD_CHANNEL="${PROJECT_BUILD_CHANNEL}")
-list(APPEND SUNSHINE_DEFINITIONS PROJECT_VERSION_COMMIT="${GITHUB_COMMIT}")
-list(APPEND SUNSHINE_DEFINITIONS PROJECT_VERSION_BRANCH="${PROJECT_VERSION_BRANCH}")
+# The commit, branch and release date reach the binary through src/build_info.h, recorded on every
+# build: as definitions here they kept the commit of the last configure.
 
 # ------------------------------------------------------------
 # Release date (ISO 8601) for update checks
@@ -354,7 +319,6 @@ if(PROJECT_RELEASE_DATE_ISO STREQUAL "")
 endif()
 
 message("PROJECT_RELEASE_DATE_ISO: ${PROJECT_RELEASE_DATE_ISO}")
-list(APPEND SUNSHINE_DEFINITIONS PROJECT_RELEASE_DATE="${PROJECT_RELEASE_DATE_ISO}")
 
 # Derive PROJECT_YEAR/MONTH/DAY from ISO date if available
 if(PROJECT_RELEASE_DATE_ISO MATCHES "^([0-9][0-9][0-9][0-9])-([0-9][0-9])-([0-9][0-9])")

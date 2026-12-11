@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -314,6 +315,110 @@ TEST(MacosSafeguards, RestartsAMissingHelperBeforeTurningCoveredDisplaysOffAgain
   EXPECT_EQ(cover_and_turn_off(fake.ops(), helper, {1}, {1}, {1}), cover_result_e::turned_off);
   EXPECT_EQ(fake.helpers_started, (std::vector<std::vector<display_id_t>> {{1}}));
   EXPECT_TRUE(helper.running());
+}
+
+namespace {
+  /// Displays that come on some time after they're asked to, on a clock the waits advance.
+  struct fake_slow_displays_t {
+    std::chrono::milliseconds now {0};
+    std::vector<display_id_t> active;
+    std::vector<display_id_t> gone;
+    std::map<display_id_t, std::chrono::milliseconds> wake_delay;  ///< Displays not listed never come on.
+    int ignored_requests = 0;  ///< How many first requests do nothing, as while displays reconfigure.
+    bool macos_answer = true;  ///< What a request returns, whatever it does.
+
+    std::vector<display_id_t> requests;
+    std::map<display_id_t, std::chrono::milliseconds> comes_on_at;
+
+    bool on(const display_id_t id) const {
+      const auto at = comes_on_at.find(id);
+      return std::find(active.begin(), active.end(), id) != active.end() || (at != comes_on_at.end() && now >= at->second);
+    }
+
+    turn_on_ops_t ops() {
+      return {
+        .is_active = [this](const display_id_t id) {
+          return on(id);
+        },
+        .is_gone = [this](const display_id_t id) {
+          return std::find(gone.begin(), gone.end(), id) != gone.end();
+        },
+        .enable = [this](const display_id_t id) {
+          requests.push_back(id);
+          if (ignored_requests > 0) {
+            --ignored_requests;
+            return false;
+          }
+          if (const auto delay = wake_delay.find(id); delay != wake_delay.end() && !comes_on_at.contains(id)) {
+            comes_on_at[id] = now + delay->second;
+          }
+          return macos_answer;
+        },
+        .wait = [this](const std::function<bool()> &done, const std::chrono::milliseconds timeout) {
+          const auto deadline = now + timeout;
+          while (!done()) {
+            if (now >= deadline) {
+              return false;
+            }
+            now += 50ms;
+          }
+          return true;
+        },
+      };
+    }
+  };
+}  // namespace
+
+TEST(MacosTurnBackOn, LeavesDisplaysThatAreAlreadyOnAlone) {
+  // Enabling a display that's already on fails, so it isn't asked.
+  fake_slow_displays_t displays;
+  displays.active = {1};
+  EXPECT_TRUE(turn_back_on(displays.ops(), {1}));
+  EXPECT_TRUE(displays.requests.empty());
+  EXPECT_EQ(displays.now, 0ms);
+}
+
+TEST(MacosTurnBackOn, WaitsForASlowMonitorThatMacOSSaidFailed) {
+  // As seen on a Mac mini: the request failed, and the 4K monitor came on 6.3 s later anyway.
+  fake_slow_displays_t displays;
+  displays.wake_delay[1] = 6300ms;
+  displays.macos_answer = false;
+  EXPECT_TRUE(turn_back_on(displays.ops(), {1}));
+  EXPECT_EQ(displays.requests, (std::vector<display_id_t> {1}));
+  EXPECT_GE(displays.now, 6300ms);
+}
+
+TEST(MacosTurnBackOn, AsksAgainWhenTheFirstRequestDidNothing) {
+  fake_slow_displays_t displays;
+  displays.wake_delay[1] = 500ms;
+  displays.ignored_requests = 1;
+  EXPECT_TRUE(turn_back_on(displays.ops(), {1}));
+  EXPECT_EQ(displays.requests, (std::vector<display_id_t> {1, 1}));
+  EXPECT_LT(displays.now, turn_on_timeout);
+}
+
+TEST(MacosTurnBackOn, RemovedDisplaysCountAsBack) {
+  fake_slow_displays_t displays;
+  displays.gone = {2};
+  displays.wake_delay[1] = 100ms;
+  EXPECT_TRUE(turn_back_on(displays.ops(), {1, 2}));
+  EXPECT_EQ(displays.requests, (std::vector<display_id_t> {1}));
+}
+
+TEST(MacosTurnBackOn, AsksEachDisplayOnce) {
+  fake_slow_displays_t displays;
+  displays.wake_delay[1] = 100ms;
+  displays.wake_delay[2] = 100ms;
+  EXPECT_TRUE(turn_back_on(displays.ops(), {1, 2, 1}));
+  EXPECT_EQ(displays.requests, (std::vector<display_id_t> {1, 2}));
+}
+
+TEST(MacosTurnBackOn, GivesUpOnADisplayThatNeverComesOn) {
+  fake_slow_displays_t displays;
+  displays.active = {2};
+  EXPECT_FALSE(turn_back_on(displays.ops(), {1, 2}));
+  EXPECT_EQ(displays.requests, (std::vector<display_id_t> {1, 1}));
+  EXPECT_GE(displays.now, turn_on_timeout);
 }
 
 TEST(MacosVirtualDisplayScale, ResolutionBasedPicksRetinaAboveFullHd) {

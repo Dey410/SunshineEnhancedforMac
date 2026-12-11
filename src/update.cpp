@@ -42,12 +42,12 @@ namespace update {
     return total;
   }
 
-  static bool download_json(const std::string &url, std::string &out_json) {
+  static update_check::result_e download_json(const std::string &url, std::string &out_json) {
     out_json.clear();
     CURL *curl = curl_easy_init();
     if (!curl) {
-      BOOST_LOG(error) << "CURL init failed for GitHub API"sv;
-      return false;
+      BOOST_LOG(warning) << "CURL init failed for GitHub API"sv;
+      return update_check::result_e::failed;
     }
     struct curl_slist *headers = nullptr;
     headers = curl_slist_append(headers, "Accept: application/vnd.github+json");
@@ -75,58 +75,61 @@ namespace update {
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     CURLcode res = curl_easy_perform(curl);
     if (res != CURLE_OK) {
-      BOOST_LOG(error) << "GitHub API request failed: "sv << curl_easy_strerror(res);
+      // Routine for a Mac that's offline, so not an error.
+      BOOST_LOG(warning) << "GitHub API request failed: "sv << curl_easy_strerror(res);
       if (errbuf[0] != '\0') {
-        BOOST_LOG(error) << "GitHub API error detail: "sv << errbuf;
+        BOOST_LOG(warning) << "GitHub API error detail: "sv << errbuf;
       }
       long verify_result = 0;
       if (curl_easy_getinfo(curl, CURLINFO_SSL_VERIFYRESULT, &verify_result) == CURLE_OK && verify_result != 0) {
-        BOOST_LOG(error) << "TLS verification result code: "sv << verify_result;
+        BOOST_LOG(warning) << "TLS verification result code: "sv << verify_result;
       }
 #ifdef CURLINFO_OS_ERRNO
       long os_err = 0;
       if (curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_err) == CURLE_OK && os_err != 0) {
-        BOOST_LOG(error) << "OS-level error code: "sv << os_err;
+        BOOST_LOG(warning) << "OS-level error code: "sv << os_err;
       }
 #endif
       curl_slist_free_all(headers);
       curl_easy_cleanup(curl);
-      return false;
+      return update_check::result_e::failed;
     }
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
-    if (code < 200 || code >= 300) {
-      BOOST_LOG(error) << "GitHub API returned HTTP "sv << code;
-      return false;
+    // A 404 is the repository being private or gone, which perform_check() explains once.
+    const auto result = update_check::result_for_http_status(code);
+    if (result == update_check::result_e::failed) {
+      BOOST_LOG(warning) << "GitHub API returned HTTP "sv << code;
     }
-    return true;
+    return result;
   }
 
-  bool download_github_release_data(const std::string &owner, const std::string &repo, std::string &out_json) {
+  update_check::result_e download_github_release_data(const std::string &owner, const std::string &repo, std::string &out_json) {
     // Commit the list only after every page succeeds. A rate-limited partial list
     // must never be used to announce an update or reuse an earlier candidate.
     nlohmann::json releases = nlohmann::json::array();
     for (int page = 1; page <= 10; ++page) {
       std::string data;
-      if (!download_json("https://api.github.com/repos/" + owner + "/" + repo + "/releases?per_page=100&page=" + std::to_string(page), data)) return false;
+      const auto result = download_json("https://api.github.com/repos/" + owner + "/" + repo + "/releases?per_page=100&page=" + std::to_string(page), data);
+      if (result != update_check::result_e::ok) return result;
       auto batch = nlohmann::json::parse(data, nullptr, false);
-      if (!batch.is_array()) return false;
+      if (!batch.is_array()) return update_check::result_e::failed;
       for (const auto &release : batch) releases.push_back(release);
       if (batch.size() < 100) {
         out_json = releases.dump();
-        return true;
+        return update_check::result_e::ok;
       }
     }
-    return false; // Bounded pagination exhausted: retry rather than infer a winner.
+    return update_check::result_e::failed; // Bounded pagination exhausted: retry rather than infer a winner.
   }
 
   bool download_nightly_metadata(const std::string &tag, std::string &out_json) {
     if (!release_selection::daily_tag(tag) && !release_selection::numeric_tag(tag)) return false;
     // Kept for API compatibility; availability checks never fetch assets.
     std::string data;
-    if (!download_json("https://api.github.com/repos/" SUNSHINE_REPO_OWNER "/" SUNSHINE_REPO_NAME "/releases/tags/" + tag, data)) return false;
+    if (download_json("https://api.github.com/repos/" SUNSHINE_REPO_OWNER "/" SUNSHINE_REPO_NAME "/releases/tags/" + tag, data) != update_check::result_e::ok) return false;
     const auto release = nlohmann::json::parse(data, nullptr, false);
     if (!release_selection::verified_nightly_release(release, tag)) return false;
     const auto metadata = release_selection::api_metadata(release);
@@ -176,9 +179,26 @@ namespace update {
       BOOST_LOG(info) << "Update check: querying GitHub releases from repo "sv
                       << SUNSHINE_REPO_OWNER << '/' << SUNSHINE_REPO_NAME;
       std::string releases_json;
-      if (!download_github_release_data(SUNSHINE_REPO_OWNER, SUNSHINE_REPO_NAME, releases_json)) return;
+      const auto result = download_github_release_data(SUNSHINE_REPO_OWNER, SUNSHINE_REPO_NAME, releases_json);
+      if (result == update_check::result_e::unavailable) {
+        // Every check gets this answer until the repository is public again, so say it once.
+        static std::atomic<bool> explained {false};
+        if (!explained.exchange(true)) {
+          BOOST_LOG(warning) << "Update check: GitHub shows no releases for "sv << SUNSHINE_REPO_OWNER << '/' << SUNSHINE_REPO_NAME
+                             << " (HTTP 404): the repository is private, renamed or gone, so new versions can't be found"sv;
+        } else {
+          BOOST_LOG(debug) << "Update check: releases still unavailable (HTTP 404)"sv;
+        }
+      }
+      if (result != update_check::result_e::ok) {
+        state.last_check_result = result;
+        return;
+      }
       auto j = nlohmann::json::parse(releases_json);
-      if (!j.is_array()) return;
+      if (!j.is_array()) {
+        state.last_check_result = update_check::result_e::failed;
+        return;
+      }
       const auto stable = release_selection::select(j, PROJECT_VERSION, false);
       const auto any = release_selection::select(j, PROJECT_VERSION, config::sunshine.notify_pre_releases);
       auto info = [](const nlohmann::json &rel) {
@@ -207,12 +227,14 @@ namespace update {
       state.latest_release = info(stable);
       state.latest_prerelease = (!any.is_null() && any.value("prerelease", false)) ? info(any) : release_info_t {};
       state.last_check_time = std::chrono::steady_clock::now();
+      state.last_check_result = update_check::result_e::ok;
 
       if (!any.is_null()) {
         notify_new_version(any.value("tag_name", ""), any.value("prerelease", false));
       }
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "Update check failed: "sv << e.what();
+      state.last_check_result = update_check::result_e::failed;
     }
   }
 

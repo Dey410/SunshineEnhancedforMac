@@ -20,6 +20,7 @@
 #include <thread>
 
 // local includes
+#include "build_info.h"
 #include "confighttp.h"
 #include "entry_handler.h"
 #include "file_handler.h"
@@ -236,7 +237,7 @@ int main(int argc, char *argv[]) {
   // Staged packages must report their version before assets or a user profile
   // exist. Keep this query independent of configuration and host startup.
   if (argc == 2 && argv[1] == "--version"sv) {
-    std::printf("%s version: %s commit: %s\n", PROJECT_NAME, PROJECT_VERSION, PROJECT_VERSION_COMMIT);
+    std::printf("%s version: %s commit: %.*s%s\n", PROJECT_NAME, PROJECT_VERSION, static_cast<int>(build_info::commit().size()), build_info::commit().data(), build_info::modified() ? " (modified)" : "");
     return 0;
   }
 
@@ -295,7 +296,8 @@ int main(int argc, char *argv[]) {
   // logging can begin at this point
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
-  BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+  BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << build_info::commit()
+                  << (build_info::modified() ? " (built with uncommitted changes)"sv : ""sv);
   if (version_compare::is_prerelease_build(PROJECT_BUILD_CHANNEL, PROJECT_VERSION)) {
     BOOST_LOG(info) << "Prerelease build detected; default min_log_level is debug unless overridden.";
   }

@@ -1031,6 +1031,17 @@
         }
       }
     },
+    "Can't check for updates: GitHub shows no releases for this project, which may be private.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法检查更新：GitHub 上没有这个项目的公开发布，项目可能未公开。"
+          }
+        }
+      }
+    },
     "Can't reach the service": {
       "extractionState": "manual",
       "localizations": {
@@ -1461,6 +1472,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "未能将 %@ 匹配到已配对设备，请在「设备」页面尝试断开会话。"
+          }
+        }
+      }
+    },
+    "Couldn't reach GitHub to check for updates.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 GitHub 检查更新。"
           }
         }
       }

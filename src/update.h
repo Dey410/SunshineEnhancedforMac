@@ -12,6 +12,9 @@
 #include <string>
 #include <vector>
 
+// local includes
+#include "update_check.h"
+
 namespace update {
   struct asset_info_t {
     std::string name;  ///< Asset filename
@@ -41,6 +44,7 @@ namespace update {
     release_info_t latest_prerelease;  ///< Latest prerelease info (if enabled)
     std::chrono::steady_clock::time_point last_check_time;  ///< Last time we checked
     std::atomic<bool> check_in_progress {false};  ///< True while a check is running
+    std::atomic<update_check::result_e> last_check_result {update_check::result_e::none};  ///< What the last finished check learned
   };
 
   extern state_t state;
@@ -72,10 +76,10 @@ namespace update {
    * Fetches release data in JSON format for the specified repository.
    * @param owner The GitHub repository owner.
    * @param repo The GitHub repository name.
-   * @param out_json Output parameter for the fetched JSON data.
-   * @return true on success, false otherwise.
+   * @param out_json Output parameter for the fetched JSON data, set only when every page was read.
+   * @return ok when the releases were read; unavailable when GitHub won't show the repository.
    */
-  bool download_github_release_data(const std::string &owner, const std::string &repo, std::string &out_json);
+  update_check::result_e download_github_release_data(const std::string &owner, const std::string &repo, std::string &out_json);
 
   /**
    * @brief Open the last-notified release page.

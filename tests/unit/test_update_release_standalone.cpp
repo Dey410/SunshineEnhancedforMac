@@ -10,6 +10,7 @@ static_assert([] {
 }(), "assert must evaluate its argument in this translation unit");
 
 // Standalone regression harness: g++ -std=c++20 -UNDEBUG -I. tests/unit/test_update_release_standalone.cpp
+#include "src/update_check.h"
 #include "src/update_release.h"
 #include <cassert>
 #include <iostream>
@@ -238,5 +239,13 @@ int main() {
   auto wrong_core = compatible;
   wrong_core["nightly_metadata"]["version"] = "2.0.2-daily.d20261011.3+aaaaaaaaaaaa";
   assert(select(json::array({wrong_core}), "2.0.0", true).is_null());
+  // A private repository answers 404: report it as unavailable rather than as a failure to retry.
+  using update_check::result_e;
+  assert(update_check::result_for_http_status(200) == result_e::ok);
+  assert(update_check::result_for_http_status(404) == result_e::unavailable);
+  assert(update_check::result_for_http_status(403) == result_e::failed);
+  assert(update_check::result_for_http_status(500) == result_e::failed);
+  assert(std::string(update_check::name(result_e::unavailable)) == "unavailable");
+  assert(std::string(update_check::name(result_e::none)) == "none");
   std::cout << "release selection regression checks passed\n";
 }

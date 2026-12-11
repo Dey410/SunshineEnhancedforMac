@@ -41,6 +41,7 @@
 #include <Simple-Web-Server/server_https.hpp>
 
 // local includes
+#include "build_info.h"
 #include "config.h"
 #include "config_http_log_policy.h"
 #include "config_http_login_limiter.h"
@@ -2264,6 +2265,9 @@ namespace confighttp {
     out["status"] = true;
     out["current_version"] = PROJECT_VERSION;
     out["checking"] = update::state.check_in_progress.load(std::memory_order_acquire);
+    // "unavailable" when GitHub won't show the repository's releases (it's private or gone), so a
+    // client doesn't take the empty result for being up to date.
+    out["last_check"] = update_check::name(update::state.last_check_result.load(std::memory_order_acquire));
     {
       std::lock_guard<std::mutex> lock(update::state.notification_mutex);
       out["latest_release"] = serialize_release(update::state.latest_release);
@@ -2298,19 +2302,16 @@ namespace confighttp {
 #endif
     output_tree["version"] = PROJECT_VERSION;
     output_tree["channel"] = PROJECT_BUILD_CHANNEL;
-    output_tree["commit"] = PROJECT_VERSION_COMMIT;
+    output_tree["commit"] = std::string {build_info::commit()};
+    output_tree["modified"] = build_info::modified();
 #ifdef PROJECT_VERSION_PRERELEASE
     output_tree["prerelease"] = PROJECT_VERSION_PRERELEASE;
 #else
     output_tree["prerelease"] = "";
 #endif
-#ifdef PROJECT_VERSION_BRANCH
-    output_tree["branch"] = PROJECT_VERSION_BRANCH;
-#else
-    output_tree["branch"] = "unknown";
-#endif
-    // Build/release date provided by CMake (ISO 8601 when available)
-    output_tree["release_date"] = PROJECT_RELEASE_DATE;
+    output_tree["branch"] = std::string {build_info::branch()};
+    // The commit's date, ISO 8601.
+    output_tree["release_date"] = std::string {build_info::release_date()};
     output_tree["providers"]["steam"] = true;
 
     // UI status reads must never start a capture or probe an encoder.

@@ -430,19 +430,35 @@ public struct UpdateRelease: Decodable, Equatable, Sendable {
   }
 }
 
+/// What the service's last update check learned (`last_check`).
+public enum UpdateCheckResult: String, Equatable, Sendable {
+  /// No check has finished yet.
+  case none
+  /// The releases were read.
+  case ok
+  /// GitHub shows no releases: the repository is private, renamed or gone.
+  case unavailable
+  /// GitHub couldn't be reached, or answered with an error.
+  case failed
+}
+
 /// Update status reported by `GET /api/updates/status`.
 public struct UpdateStatus: Decodable, Equatable, Sendable {
   public var currentVersion: String
   public var checking: Bool
   public var latestRelease: UpdateRelease?
   public var latestPrerelease: UpdateRelease?
+  /// `nil` from a service that predates `last_check`.
+  public var lastCheck: UpdateCheckResult?
 
   public init(currentVersion: String = "", checking: Bool = false,
-              latestRelease: UpdateRelease? = nil, latestPrerelease: UpdateRelease? = nil) {
+              latestRelease: UpdateRelease? = nil, latestPrerelease: UpdateRelease? = nil,
+              lastCheck: UpdateCheckResult? = nil) {
     self.currentVersion = currentVersion
     self.checking = checking
     self.latestRelease = latestRelease
     self.latestPrerelease = latestPrerelease
+    self.lastCheck = lastCheck
   }
 
   public init(from decoder: any Decoder) throws {
@@ -451,10 +467,11 @@ public struct UpdateStatus: Decodable, Equatable, Sendable {
     checking = try c.decodeIfPresent(Bool.self, forKey: .checking) ?? false
     latestRelease = try c.decodeIfPresent(UpdateRelease.self, forKey: .latestRelease)
     latestPrerelease = try c.decodeIfPresent(UpdateRelease.self, forKey: .latestPrerelease)
+    lastCheck = try c.decodeIfPresent(String.self, forKey: .lastCheck).flatMap(UpdateCheckResult.init(rawValue:))
   }
 
   enum CodingKeys: String, CodingKey {
-    case currentVersion, checking, latestRelease, latestPrerelease
+    case currentVersion, checking, latestRelease, latestPrerelease, lastCheck
   }
 }
 

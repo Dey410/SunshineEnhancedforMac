@@ -254,7 +254,23 @@ struct GeneralSettings: View {
                 }
                 .controlSize(.small)
               }
-            } else {
+            } else if status.lastCheck == .unavailable {
+              // A private repository looks the same as one with no releases: never "up to date".
+              Image(systemName: "exclamationmark.circle")
+                .foregroundStyle(.secondary)
+              Text("Can't check for updates: GitHub shows no releases for this project, which may be private.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer()
+            } else if status.lastCheck == .failed {
+              Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+              Text("Couldn't reach GitHub to check for updates.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+            } else if status.lastCheck != UpdateCheckResult.none {
               Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
               Text("You're up to date.")

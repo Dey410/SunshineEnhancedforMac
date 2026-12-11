@@ -97,6 +97,32 @@ namespace platf::macos_display_policy {
    */
   cover_result_e cover_and_turn_off(const safeguard_ops_t &ops, restore_helper_t &helper, const std::vector<display_id_t> &previously_covered, const std::vector<display_id_t> &covered, const std::vector<display_id_t> &turn_off);
 
+  /// How turn_back_on() reads and changes the displays, so a slow display can be tested.
+  struct turn_on_ops_t {
+    std::function<bool(display_id_t id)> is_active;  ///< Whether macOS lists it as on.
+    std::function<bool(display_id_t id)> is_gone;  ///< Whether it was removed since it was turned off.
+    std::function<bool(display_id_t id)> enable;  ///< Asks macOS to turn it on; returns what macOS answered.
+    std::function<bool(const std::function<bool()> &done, std::chrono::milliseconds timeout)> wait;  ///< Whether done() came true in time.
+  };
+
+  /**
+   * @brief How long turn_back_on() gives displays to come back on.
+   * @details An external monitor can take seconds to wake: a 4K monitor on a Mac mini came on 6.3 s
+   *          after it was asked to (macOS 27).
+   */
+  constexpr std::chrono::milliseconds turn_on_timeout {15'000};
+
+  /**
+   * @brief Turn displays back on, and wait until they are.
+   * @details Judged by the displays, not by macOS's answer: a monitor that's slow to wake can fail the
+   *          request yet come on seconds later, and a request made while displays are reconfiguring
+   *          can do nothing. Each display that's off is asked once; any still off two thirds of the way
+   *          through `timeout` are asked again. Displays already on are left alone, and a display
+   *          that's been removed counts as back.
+   * @return Whether every display is on, or gone, within `timeout`.
+   */
+  bool turn_back_on(const turn_on_ops_t &ops, const std::vector<display_id_t> &ids, std::chrono::milliseconds timeout = turn_on_timeout);
+
   /// A display's size: in points, which desktop coordinates use, and in pixels, which get captured.
   struct display_size_t {
     int width = 0;  ///< In points.

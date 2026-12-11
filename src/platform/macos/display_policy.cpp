@@ -87,6 +87,39 @@ namespace platf::macos_display_policy {
     return cover_result_e::turned_off;
   }
 
+  bool turn_back_on(const turn_on_ops_t &ops, const std::vector<display_id_t> &ids, const std::chrono::milliseconds timeout) {
+    const auto still_off = [&]() {
+      std::vector<display_id_t> off;
+      for (const auto id : ids) {
+        if (!contains(off, id) && !ops.is_active(id) && !ops.is_gone(id)) {
+          off.push_back(id);
+        }
+      }
+      return off;
+    };
+    const auto all_back = [&still_off]() {
+      return still_off().empty();
+    };
+
+    // One request per display: one that fails, like one removed since, would otherwise fail them all.
+    // Enabling a display that's already on fails too, so those are skipped.
+    auto off = still_off();
+    if (off.empty()) {
+      return true;
+    }
+    for (const auto id : off) {
+      (void) ops.enable(id);
+    }
+    const auto first_wait = timeout * 2 / 3;
+    if (ops.wait(all_back, first_wait)) {
+      return true;
+    }
+    for (const auto id : still_off()) {
+      (void) ops.enable(id);
+    }
+    return ops.wait(all_back, timeout - first_wait);
+  }
+
   int scale_percent(const int configured_percent, const int width, const int height) {
     if (configured_percent < 0) {
       return width > 1920 || height > 1200 ? 200 : 100;

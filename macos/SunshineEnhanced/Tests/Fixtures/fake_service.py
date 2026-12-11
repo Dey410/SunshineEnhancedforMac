@@ -216,6 +216,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     'checking': False,
                     'latest_release': None,
                     'latest_prerelease': None,
+                    'last_check': 'ok',
                 }, 'application/json'
             if self.command == 'GET' and path == '/api/clients/list':
                 return 200, {'status': True, 'named_certs': clients}, 'application/json'
