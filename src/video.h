@@ -163,39 +163,6 @@ namespace video {
     init_buffer_function_t init_avcodec_hardware_input_buffer;
   };
 
-  struct encoder_platform_formats_nvenc: encoder_platform_formats_t {
-    encoder_platform_formats_nvenc(
-      const platf::mem_type_e &dev_type,
-      const platf::pix_fmt_e &pix_fmt_8bit,
-      const platf::pix_fmt_e &pix_fmt_10bit,
-      const platf::pix_fmt_e &pix_fmt_yuv444_8bit,
-      const platf::pix_fmt_e &pix_fmt_yuv444_10bit
-    ) {
-      encoder_platform_formats_t::dev_type = dev_type;
-      encoder_platform_formats_t::pix_fmt_8bit = pix_fmt_8bit;
-      encoder_platform_formats_t::pix_fmt_10bit = pix_fmt_10bit;
-      encoder_platform_formats_t::pix_fmt_yuv444_8bit = pix_fmt_yuv444_8bit;
-      encoder_platform_formats_t::pix_fmt_yuv444_10bit = pix_fmt_yuv444_10bit;
-    }
-  };
-
-  struct encoder_platform_formats_amf: encoder_platform_formats_t {
-    encoder_platform_formats_amf(
-      const platf::mem_type_e &dev_type,
-      const platf::pix_fmt_e &pix_fmt_8bit,
-      const platf::pix_fmt_e &pix_fmt_10bit,
-      const platf::pix_fmt_e &pix_fmt_yuv444_8bit,
-      const platf::pix_fmt_e &pix_fmt_yuv444_10bit
-    ) {
-      encoder_platform_formats_t::dev_type = dev_type;
-      encoder_platform_formats_t::pix_fmt_8bit = pix_fmt_8bit;
-      encoder_platform_formats_t::pix_fmt_10bit = pix_fmt_10bit;
-      encoder_platform_formats_t::pix_fmt_yuv444_8bit = pix_fmt_yuv444_8bit;
-      encoder_platform_formats_t::pix_fmt_yuv444_10bit = pix_fmt_yuv444_10bit;
-    }
-  };
-
-#ifdef __APPLE__
   struct encoder_platform_formats_vt: encoder_platform_formats_t {
     encoder_platform_formats_vt(
       const platf::mem_type_e &dev_type,
@@ -211,7 +178,6 @@ namespace video {
       encoder_platform_formats_t::pix_fmt_yuv444_10bit = pix_fmt_yuv444_10bit;
     }
   };
-#endif
 
   struct encoder_t {
     std::string_view name;
@@ -343,29 +309,8 @@ namespace video {
   // encoders
   extern encoder_t software;
 
-#if !defined(__APPLE__)
-  extern encoder_t nvenc;  // available for windows and linux
-#endif
-
-#if defined(__linux__)
-  extern encoder_t nvenc_legacy;
-#endif
-
-#ifdef _WIN32
-  extern encoder_t amdvce_experimental;
-  extern encoder_t amdvce_ffmpeg;
-  extern encoder_t quicksync;
-  extern encoder_t mediafoundation;
-#endif
-
-#if defined(__linux__) || defined(linux) || defined(__linux) || defined(__FreeBSD__)
-  extern encoder_t vaapi;
-#endif
-
-#ifdef __APPLE__
   extern encoder_t videotoolbox_native;
   extern encoder_t videotoolbox;
-#endif
 
   struct packet_raw_t {
     virtual ~packet_raw_t() = default;
@@ -480,10 +425,6 @@ namespace video {
 
   extern int active_hevc_mode;
   extern int active_av1_mode;
-#ifdef __linux__
-  // The current probe's requested mode on its own thread, or the completed mode.
-  int hevc_mode_for_capture();
-#endif
   /**
    * PyroWave encoding on the probed capture adapter: 0 - not probed, 1 - disabled
    * or unsupported, 2 - available (advertised). PyroWave bypasses the encoder_t
@@ -516,36 +457,11 @@ namespace video {
     std::string *adapter_identity
   );
 
-#ifdef _WIN32
-  // Bridge the interval between selecting a virtual-display render adapter and
-  // Windows publishing its replacement output. The lease prevents an older
-  // request from clearing a newer session's identity.
-  using encoder_probe_adapter_hint_lease_t = std::uint64_t;
-  encoder_probe_adapter_hint_lease_t set_pending_virtual_display_adapter_hint(const LUID &adapter_luid);
-  // Once the replacement output is published, capability identity must agree
-  // with its WGC/DXGI adapter before a successful probe can remain cached.
-  bool mark_pending_virtual_display_adapter_hint_ready_for_verification(encoder_probe_adapter_hint_lease_t lease);
-  bool clear_pending_virtual_display_adapter_hint(encoder_probe_adapter_hint_lease_t lease);
-#endif
-
   void capture(
     safe::mail_t mail,
     config_t config,
     void *channel_data
   );
-
-#ifdef _WIN32
-  enum class capture_probe_result_e {
-    ready,
-    display_unavailable,
-    capture_failed,
-    encoder_unavailable,
-  };
-
-  // Opens the real capture backend without encoding. Only a display-specific
-  // initialization failure authorizes session-owned display recovery.
-  capture_probe_result_e probe_capture(const config_t &config);
-#endif
 
   bool validate_encoder(
     encoder_t &encoder,

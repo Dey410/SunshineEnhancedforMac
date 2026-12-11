@@ -1,10 +1,6 @@
 /** @file src/steam_integration.cpp */
 #include "steam_integration.h"
 
-#if defined(__linux__)
-  #include "provider_scan_protocol.h"
-#endif
-
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -22,46 +18,15 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#ifdef _WIN32
-  // clang-format off
-  // windows.h must precede shellapi.h: the latter relies on its type macros.
-  #include <windows.h>
-  #include <shellapi.h>
-  #include "platform/windows/steam_discovery.h"
-  // clang-format on
-#elif defined(__APPLE__)
-  #include <fcntl.h>
-  #include <sys/types.h>
-  #include <sys/wait.h>
-  #include <unistd.h>
-#else
-  #include <fcntl.h>
-  #include <sys/types.h>
-  #include <sys/wait.h>
-  #include <unistd.h>
-#endif
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
 namespace platf::steam {
   fs::path normalize_pressure_vessel_host_path(const fs::path &input) {
-#if defined(__linux__)
-    if (input.empty()) {
-      return input;
-    }
-    const auto normalized = input.lexically_normal();
-    const auto value = normalized.generic_string();
-
-    constexpr std::string_view prefix = "/run/host/";
-
-    if (value.starts_with(prefix)) {
-      return fs::path {"/"} / value.substr(prefix.size());
-    }
-
-    if (value == "/run/host") {
-      return fs::path {"/"};
-    }
-#endif
 
     return input;
   }
@@ -182,30 +147,6 @@ namespace {
     const char *value = std::getenv(name);
     return value ? value : "";
   }
-
-#if defined(__linux__)
-  bool machine_host_mode() {
-    const auto *value = std::getenv("SUNSHINE_ENHANCED_MACHINE_HOST");
-    return value && *value;
-  }
-
-  std::shared_ptr<const platf::provider_scan::steam_catalog_t> machine_steam_catalog() {
-    static std::mutex mutex;
-    static std::shared_ptr<const platf::provider_scan::steam_catalog_t> cached;
-    static std::chrono::steady_clock::time_point refreshed_at {};
-    static bool initialized = false;
-    constexpr auto cache_lifetime = std::chrono::seconds {2};
-    const auto now = std::chrono::steady_clock::now();
-    std::lock_guard lock {mutex};
-    if (!initialized || now - refreshed_at >= cache_lifetime) {
-      auto scanned = platf::provider_scan::scan_steam_session();
-      cached = scanned ? std::make_shared<const platf::provider_scan::steam_catalog_t>(std::move(*scanned)) : nullptr;
-      refreshed_at = now;
-      initialized = true;
-    }
-    return cached;
-  }
-#endif
 
   fs::path steamapps_for(fs::path root) {
     std::error_code ec;
@@ -489,14 +430,6 @@ namespace {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
       return static_cast<char>(std::tolower(ch));
     });
-#ifdef _WIN32
-    // Windows installs do not contain Linux-only depots. Selecting their paths
-    // can make even the Steam broker fail before launch (ERROR_DIRECTORY).
-    if (value.empty() || value.find("windows") != std::string::npos) {
-      return "windows";
-    }
-    return {};
-#else
     if (value.find("linux") != std::string::npos) {
       return "linux";
     }
@@ -504,7 +437,6 @@ namespace {
       return "windows";
     }
     return {};
-#endif
   }
 
   void apply_launch_node(platf::steam::game_t &game, const vdf_node &appinfo, std::string_view required_os = {}) {
@@ -1009,79 +941,18 @@ namespace platf::steam {
 
   std::vector<fs::path> default_library_roots() {
     std::vector<fs::path> roots;
-#ifdef _WIN32
-    windows_discovery::discovery_scope scope;
-    for (auto &root : windows_discovery::registry_roots(scope)) {
-      add_root(roots, std::move(root));
-    }
-    if (!env("PROGRAMFILES(X86)").empty()) {
-      add_root(roots, fs::path(env("PROGRAMFILES(X86)")) / "Steam");
-    }
-    if (!env("PROGRAMFILES").empty()) {
-      add_root(roots, fs::path(env("PROGRAMFILES")) / "Steam");
-    }
-    if (!env("LOCALAPPDATA").empty()) {
-      add_root(roots, fs::path(env("LOCALAPPDATA")) / "Steam");
-    }
-#elif defined(__APPLE__)
     const auto home = env("HOME");
     if (!home.empty()) {
       add_root(roots, fs::path(home) / "Library/Application Support/Steam");
     }
-#else
-    const bool machine_host = machine_host_mode();
-    // The CAP_SYS_ADMIN machine daemon must not parse desktop-user-controlled
-    // provider data. A session-side scanner can populate the machine catalog;
-    // until then, retain the already migrated catalog and expose no home roots.
-    if (machine_host) {
-      return roots;
-    }
-    const auto home = env("HOME");
-    const auto xdg = env("XDG_DATA_HOME");
-    if (!home.empty()) {
-      add_root(roots, fs::path(home) / ".local/share/Steam");
-      add_root(roots, fs::path(home) / ".steam/steam");
-      add_root(roots, fs::path(home) / ".steam/root");
-      add_root(roots, fs::path(home) / ".steam/debian-installation");
-      // Flatpak Steam keeps its native library metadata in the sandbox data
-      // directory. Libraries added on other mounts are then picked up from
-      // its libraryfolders.vdf just like a native installation.
-      add_root(roots, fs::path(home) / ".var/app/com.valvesoftware.Steam/data/Steam");
-      add_root(roots, fs::path(home) / ".var/app/com.valvesoftware.Steam/.local/share/Steam");
-      add_root(roots, fs::path(home) / "snap/steam/common/.local/share/Steam");
-    }
-    if (!xdg.empty()) {
-      add_root(roots, fs::path(xdg) / "Steam");
-    }
-#endif
     return roots;
   }
 
   bool available() {
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_steam_catalog();
-      return catalog && catalog->available;
-    }
-#endif
     return !default_library_roots().empty();
   }
 
   std::vector<game_t> discover(const std::vector<fs::path> &requested_roots) {
-#ifdef _WIN32
-    windows_discovery::discovery_scope scope;
-#endif
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_steam_catalog();
-      if (!catalog || !catalog->available) return {};
-      std::vector<game_t> installed;
-      std::copy_if(catalog->games.begin(), catalog->games.end(), std::back_inserter(installed), [](const auto &game) {
-        return game.installed;
-      });
-      return installed;
-    }
-#endif
     auto roots = requested_roots;
     if (roots.empty()) {
       roots = default_library_roots();
@@ -1212,7 +1083,6 @@ namespace platf::steam {
         }
       }
     }
-#ifndef _WIN32
     std::unordered_set<std::string> metadata_roots;
     for (const auto &root : roots) {
       const auto apps = steamapps_for(root);
@@ -1229,7 +1099,6 @@ namespace platf::steam {
         }
       }
     }
-#endif
     std::vector<game_t> result;
     result.reserve(found.size());
     for (auto &[id, game] : found) {
@@ -1239,15 +1108,6 @@ namespace platf::steam {
   }
 
   std::vector<game_t> discover_catalog(const std::vector<fs::path> &requested_roots) {
-#ifdef _WIN32
-    windows_discovery::discovery_scope scope;
-#endif
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_steam_catalog();
-      return catalog && catalog->available ? catalog->games : std::vector<game_t> {};
-    }
-#endif
     auto roots = requested_roots;
     if (roots.empty()) {
       roots = default_library_roots();
@@ -1303,147 +1163,8 @@ namespace platf::steam {
     if (app_id == 0) {
       return {};
     }
-#ifdef _WIN32
-    return "cmd /c start \"\" " + launch_uri(app_id);
-#elif defined(__APPLE__)
     return "open " + launch_uri(app_id);
-#else
-  #if defined(__linux__)
-    // The machine host has no desktop of its own; the session broker runs
-    // `steam -applaunch` inside the selected desktop session for it.
-    if (machine_host_mode()) {
-      return "/usr/libexec/vibeshine/sunshine-enhanced-session-exec steam " + std::to_string(app_id);
-    }
-  #endif
-    // Send the request directly to Steam. Desktop URI openers can exit
-    // successfully even when KDE drops the handoff during an output switch.
-    return "steam -applaunch " + std::to_string(app_id);
-#endif
   }
-
-#ifdef __linux__
-  namespace {
-    constexpr std::string_view session_exec_path =
-      "/usr/libexec/vibeshine/sunshine-enhanced-session-exec";
-
-    bool valid_session_launch_policy(const session_launch_policy_t &policy) {
-      const bool overlay = policy.provider == "mangohud" ||
-                           policy.provider == "mangohud-proton";
-      const bool limited = overlay || policy.provider == "proton";
-      if ((policy.playstation_controller_attached && !policy.proton_dualsense_compatibility) ||
-          (!limited && policy.provider != "disabled") ||
-          (limited && (policy.limit_millihz < 1000 ||
-                       policy.limit_millihz > 1000000)) ||
-          (!limited && policy.limit_millihz != 0) ||
-          (policy.preset != "custom" && policy.preset != "1" &&
-           policy.preset != "2" && policy.preset != "3" &&
-           policy.preset != "4") ||
-          (!overlay && (policy.preset != "custom" ||
-                        policy.always_show_graph)) ||
-          (policy.limiter_method != "early" &&
-           policy.limiter_method != "late") ||
-          (policy.provider != "mangohud" &&
-           policy.limiter_method != "late") ||
-          (!policy.smooth_motion && policy.smooth_motion_graphics_queue) ||
-          (policy.wayland_hdr_compatibility && !policy.hdr)) {
-        return false;
-      }
-      return limited || policy.smooth_motion || policy.hdr || policy.proton_dualsense_compatibility;
-    }
-
-    bool parse_u32_token(std::string_view token, std::uint32_t &value) {
-      if (token.empty() || token.front() == '+' || token.front() == '-') {
-        return false;
-      }
-      const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
-      return parsed.ec == std::errc {} && parsed.ptr == token.data() + token.size();
-    }
-  }  // namespace
-
-  std::string session_launch_command(std::uint32_t app_id,
-                                     const session_launch_policy_t &policy) {
-    if (app_id == 0 || !valid_session_launch_policy(policy)) {
-      return {};
-    }
-    return std::string(session_exec_path) + " steam-direct " +
-           std::to_string(app_id) + " " + policy.provider + " " +
-           std::to_string(policy.limit_millihz) + " " + policy.preset + " " +
-           (policy.always_show_graph ? "1" : "0") + " " +
-           policy.limiter_method + " " + (policy.smooth_motion ? "1" : "0") +
-           " " + (policy.smooth_motion_graphics_queue ? "1" : "0") +
-           " " + (policy.hdr ? "1" : "0") +
-           " " + (policy.wayland_hdr_compatibility ? "1" : "0") +
-           " " + (policy.proton_dualsense_compatibility ? "1" : "0") +
-           " " + (policy.playstation_controller_attached ? "1" : "0");
-  }
-
-  std::optional<std::vector<std::string>> session_launch_arguments(
-    std::string_view command
-  ) {
-    std::vector<std::string> tokens;
-    std::size_t offset = 0;
-    while (offset < command.size()) {
-      const auto separator = command.find(' ', offset);
-      const auto token = command.substr(
-        offset,
-        separator == std::string_view::npos ? command.size() - offset :
-                                               separator - offset
-      );
-      if (token.empty()) {
-        return std::nullopt;
-      }
-      tokens.emplace_back(token);
-      if (separator == std::string_view::npos) {
-        break;
-      }
-      offset = separator + 1;
-    }
-    // The unresolved catalog fallback is a trusted session-exec Steam verb.
-    // Passing it through the generic app wrapper would make the broker reject it.
-    if (tokens.size() == 3 && tokens[0] == session_exec_path && tokens[1] == "steam") {
-      std::uint32_t app_id = 0;
-      if (!parse_u32_token(tokens[2], app_id) || app_id == 0 ||
-          command != std::string(session_exec_path) + " steam " + std::to_string(app_id)) {
-        return std::nullopt;
-      }
-      tokens.erase(tokens.begin());
-      return tokens;
-    }
-    if (tokens.size() != 14 || tokens[0] != session_exec_path ||
-        tokens[1] != "steam-direct") {
-      return std::nullopt;
-    }
-
-    std::uint32_t app_id = 0;
-    session_launch_policy_t policy;
-    if (!parse_u32_token(tokens[2], app_id) || app_id == 0 ||
-        !parse_u32_token(tokens[4], policy.limit_millihz) ||
-        (tokens[6] != "0" && tokens[6] != "1") ||
-        (tokens[8] != "0" && tokens[8] != "1") ||
-        (tokens[9] != "0" && tokens[9] != "1") ||
-        (tokens[10] != "0" && tokens[10] != "1") ||
-        (tokens[11] != "0" && tokens[11] != "1") ||
-        (tokens[12] != "0" && tokens[12] != "1") ||
-        (tokens[13] != "0" && tokens[13] != "1")) {
-      return std::nullopt;
-    }
-    policy.provider = tokens[3];
-    policy.preset = tokens[5];
-    policy.always_show_graph = tokens[6] == "1";
-    policy.limiter_method = tokens[7];
-    policy.smooth_motion = tokens[8] == "1";
-    policy.smooth_motion_graphics_queue = tokens[9] == "1";
-    policy.hdr = tokens[10] == "1";
-    policy.wayland_hdr_compatibility = tokens[11] == "1";
-    policy.proton_dualsense_compatibility = tokens[12] == "1";
-    policy.playstation_controller_attached = tokens[13] == "1";
-    if (session_launch_command(app_id, policy) != command) {
-      return std::nullopt;
-    }
-    tokens.erase(tokens.begin());
-    return tokens;
-  }
-#endif
 
   std::string runtime_launch_command(std::string_view app_id, const std::string &configured_command, bool gamescope_session) {
     if (!gamescope_session || app_id.empty()) {
@@ -1458,93 +1179,7 @@ namespace platf::steam {
   }
 
   std::string launch_command(const game_t &game) {
-#ifdef __linux__
-    if (game.app_id == 0 || game.launch_executable.empty()) {
-      return launch_command(game.app_id);
-    }
-
-    std::string wrapper = "/usr/bin/sunshine-enhanced-mangohud";
-    // Relocatable installations ship the helper beside the running host.
-    // Resolve the executable itself so switching a bundle's "current"
-    // symlink cannot send an older host through a different release's helper.
-    std::error_code wrapper_error;
-    const auto executable = fs::read_symlink("/proc/self/exe", wrapper_error);
-    if (!wrapper_error) {
-      const auto bundled_wrapper = executable.parent_path() / "sunshine-enhanced-mangohud";
-      if (bundled_wrapper != wrapper && fs::is_regular_file(bundled_wrapper, wrapper_error) &&
-          access(bundled_wrapper.c_str(), X_OK) == 0) {
-        wrapper = shell_quote(bundled_wrapper.generic_string());
-      }
-    }
-    std::string command = wrapper + " --appid " + std::to_string(game.app_id) + " -- env ";
-    command += "SteamAppId=" + std::to_string(game.app_id) + " ";
-    command += "SteamGameId=" + std::to_string(game.app_id) + " ";
-    if (game.launch_os == "windows") {
-      if (game.compatdata_path.empty() || game.proton_path.empty() || game.proton_runtime_path.empty() || game.steam_client_path.empty()) {
-        return launch_command(game.app_id);
-      }
-      const auto app_id = std::to_string(game.app_id);
-      const auto steamapps = game.library_path / "steamapps";
-      const auto client_steamapps = game.steam_client_path / "steamapps";
-      const auto shader_cache = steamapps / "shadercache" / app_id;
-      std::string library_paths = steamapps.generic_string();
-      if (client_steamapps != steamapps) {
-        library_paths += ":" + client_steamapps.generic_string();
-      }
-      const auto tool_paths = game.proton_path.generic_string() + ":" + game.proton_runtime_path.generic_string();
-      command += "STEAM_COMPAT_APP_ID=" + app_id + " SteamOverlayGameId=" + app_id + " ";
-      command += "STEAM_COMPAT_DATA_PATH=" + shell_quote(game.compatdata_path.generic_string()) + " ";
-      command += "STEAM_COMPAT_CLIENT_INSTALL_PATH=" + shell_quote(game.steam_client_path.generic_string()) + " ";
-      command += "STEAM_COMPAT_INSTALL_PATH=" + shell_quote(game.install_dir.generic_string()) + " ";
-      command += "STEAM_COMPAT_LIBRARY_PATHS=" + shell_quote(library_paths) + " ";
-      command += "STEAM_COMPAT_TOOL_PATHS=" + shell_quote(tool_paths) + " ";
-      command += "STEAM_COMPAT_MOUNTS=" + shell_quote(tool_paths) + " ";
-      command += "STEAM_COMPAT_SHADER_PATH=" + shell_quote(shader_cache.generic_string()) + " ";
-      command += "STEAM_COMPAT_MEDIA_PATH=" + shell_quote((shader_cache / "fozmediav1").generic_string()) + " ";
-      command += "STEAM_COMPAT_TRANSCODED_MEDIA_PATH=" + shell_quote(shader_cache.generic_string()) + " ";
-      command += "DXVK_STATE_CACHE_PATH=" + shell_quote((shader_cache / "DXVK_state_cache").generic_string()) + " ";
-      command += "__GL_SHADER_DISK_CACHE_PATH=" + shell_quote((shader_cache / "nvidiav1").generic_string()) + " ";
-      command += "__GL_SHADER_DISK_CACHE_APP_NAME=steamapp_shader_cache ";
-      command += "__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME=" + shell_quote("steam_shader_cache;steamapp_merged_shader_cache") + " ";
-      command += "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 ";
-      command += shell_quote((game.proton_runtime_path / "_v2-entry-point").generic_string());
-      command += " --verb=waitforexitandrun -- ";
-      command += shell_quote((game.proton_path / "proton").generic_string());
-      command += " waitforexitandrun " + shell_quote(game.launch_executable.generic_string());
-    } else {
-      command += shell_quote(game.launch_executable.generic_string());
-    }
-    if (!game.launch_arguments.empty()) {
-      command.push_back(' ');
-      command += game.launch_arguments;
-    }
-
-    std::string shell_command;
-    if (game.launch_options.empty()) {
-      shell_command = std::move(command);
-    } else {
-      shell_command = game.launch_options;
-      constexpr std::string_view placeholder = "%command%";
-      if (const auto position = shell_command.find(placeholder); position != std::string::npos) {
-        shell_command.replace(position, placeholder.size(), command);
-      } else {
-        shell_command = command + " " + shell_command;
-      }
-    }
-    // The desktop-session launcher inherits the broker's cwd, not Steam's
-    // per-game working directory. Enter it before evaluating launch options
-    // as well as the game, and never launch from an unrelated cwd on failure.
-    if (!game.launch_working_dir.empty()) {
-      shell_command = "cd -- " + shell_quote(game.launch_working_dir.generic_string()) +
-                      " || exit $?; " + shell_command;
-    }
-    // Steam Launch Options are shell expressions, not argv fragments. They
-    // commonly begin with environment assignments and may contain wrapper
-    // commands or operators, so preserve those semantics explicitly.
-    return "/bin/sh -c " + shell_quote(shell_command);
-#else
     return launch_command(game.app_id);
-#endif
   }
 
   bool launch(std::uint32_t app_id) {
@@ -1552,9 +1187,6 @@ namespace platf::steam {
     if (uri.empty()) {
       return false;
     }
-#ifdef _WIN32
-    return reinterpret_cast<std::intptr_t>(ShellExecuteW(nullptr, L"open", std::filesystem::path(uri).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
-#else
     // The opener must be detached, but the caller still needs to know whether
     // it was actually executed. A close-on-exec pipe reports only pre-exec
     // failures: successful exec closes the write end and produces EOF.
@@ -1592,16 +1224,7 @@ namespace platf::steam {
         _exit(127);
       }
       close(exec_error_pipe[0]);
-  #ifdef __APPLE__
       execlp("open", "open", uri.c_str(), static_cast<char *>(nullptr));
-  #else
-      const auto app_id_string = std::to_string(app_id);
-      if (std::getenv("SUNSHINE_ENHANCED_MACHINE_HOST")) {
-        execl("/usr/libexec/vibeshine/sunshine-enhanced-session-exec", "sunshine-enhanced-session-exec", "steam", app_id_string.c_str(), static_cast<char *>(nullptr));
-      } else {
-        execlp("steam", "steam", "-applaunch", app_id_string.c_str(), static_cast<char *>(nullptr));
-      }
-  #endif
       const int error = errno;
       const auto ignored = write(exec_error_pipe[1], &error, sizeof(error));
       (void) ignored;
@@ -1619,6 +1242,5 @@ namespace platf::steam {
     } while (received < 0 && errno == EINTR);
     close(exec_error_pipe[0]);
     return received == 0 && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
-#endif
   }
 }  // namespace platf::steam

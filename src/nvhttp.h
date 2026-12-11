@@ -326,21 +326,6 @@ namespace nvhttp {
    * publication; final teardown holds it through its shared cleanup decision.
    */
   std::mutex &stream_lifecycle_mutex();
-#ifdef _WIN32
-  // Called under stream_lifecycle_mutex(), before publishing a WebRTC owner.
-  bool recover_capture_display_for_webrtc(
-    const std::shared_ptr<rtsp_stream::launch_session_t> &session,
-    audio::display_change_hold_t &audio_hold
-  );
-  void rollback_capture_display_recovery(const std::shared_ptr<rtsp_stream::launch_session_t> &session);
-#endif
-
-#ifdef _WIN32
-  /** End all transports, pending launches and the app, then restore displays.
-   * Revalidate the pinned local helper after draining in-flight starts.
-   */
-  void terminate_all_streams_from_host(const std::function<bool()> &authorized);
-#endif
 
   /**
    * @brief Persist a per-client HDR color profile selection (Windows only).

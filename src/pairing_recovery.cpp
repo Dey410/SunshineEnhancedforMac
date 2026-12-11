@@ -29,17 +29,9 @@
 #include <string_view>
 #include <vector>
 
-#ifdef _WIN32
-// clang-format off: SDDL declarations require the Windows types first.
-  #include <Windows.h>
-  #include <sddl.h>
-  #include <shellapi.h>
-// clang-format on
-#else
-  #include <fcntl.h>
-  #include <sys/stat.h>
-  #include <unistd.h>
-#endif
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace pairing_recovery {
   namespace {
@@ -102,24 +94,6 @@ namespace pairing_recovery {
     std::optional<std::string> read_snapshot_if_present(const fs::path &path, bool allow_missing) {
       // Validate the opened object, not a separate pre-open path inspection.
       // No source is ever opened for writing, and special files cannot block us.
-#ifdef _WIN32
-      struct input_t {
-        HANDLE file;
-
-        ~input_t() {
-          if (file != INVALID_HANDLE_VALUE) {
-            CloseHandle(file);
-          }
-        }
-      } input {CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-
-      if (input.file == INVALID_HANDLE_VALUE && allow_missing && GetLastError() == ERROR_FILE_NOT_FOUND) {
-        return std::nullopt;
-      }
-      require(input.file != INVALID_HANDLE_VALUE, "Could not open the snapshot.");
-      BY_HANDLE_FILE_INFORMATION information {};
-      require(GetFileInformationByHandle(input.file, &information) && GetFileType(input.file) == FILE_TYPE_DISK && !(information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)), "Snapshot must be an existing regular file, not a link.");
-#else
       struct input_t {
         int file;
 
@@ -136,17 +110,11 @@ namespace pairing_recovery {
       require(input.file >= 0, "Could not open the snapshot.");
       struct stat information {};
       require(::fstat(input.file, &information) == 0 && S_ISREG(information.st_mode), "Snapshot must be an existing regular file, not a link.");
-#endif
       std::string bytes;
       char chunk[8192];
       for (;;) {
-#ifdef _WIN32
-        DWORD count = 0;
-        require(ReadFile(input.file, chunk, sizeof(chunk), &count, nullptr) != 0, "Could not read the complete snapshot.");
-#else
         const auto count = ::read(input.file, chunk, sizeof(chunk));
         require(count >= 0, "Could not read the complete snapshot.");
-#endif
         if (!count) {
           break;
         }
@@ -410,44 +378,11 @@ namespace pairing_recovery {
       return result;
     }
 
-#ifdef _WIN32
-    struct private_security_t {
-      PSECURITY_DESCRIPTOR descriptor = nullptr;
-      SECURITY_ATTRIBUTES attributes {sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
-
-      private_security_t() {
-        require(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr) != 0, "Could not create the private recovery security descriptor.");
-        attributes.lpSecurityDescriptor = descriptor;
-      }
-
-      ~private_security_t() {
-        LocalFree(descriptor);
-      }
-    };
-#endif
-
     void create_private_directory(const fs::path &path) {
-#ifdef _WIN32
-      // New output only; never rewrite an existing/source object's ACL.
-      private_security_t security;
-      require(CreateDirectoryW(path.c_str(), &security.attributes) != 0, "Output must be a new private directory in an existing parent.");
-#else
       require(::mkdir(path.c_str(), 0700) == 0, "Output must be a new private directory in an existing parent.");
-#endif
     }
 
     void write_new_file(const fs::path &path, std::string_view bytes) {
-#ifdef _WIN32
-      // Apply an explicit private ACL to every file too: do not trust a parent
-      // directory's inherited ACL if its pathname was replaced between opens.
-      private_security_t security;
-      HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &security.attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-      require(file != INVALID_HANDLE_VALUE, "Could not create a new recovery file.");
-      DWORD written = 0;
-      const bool complete = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size() && FlushFileBuffers(file);
-      const bool closed = CloseHandle(file) != 0;
-      require(complete && closed, "Could not persist recovery files; the incomplete output directory must not be used.");
-#else
       const int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
       require(file >= 0, "Could not create a new recovery file.");
       std::size_t offset = 0;
@@ -461,7 +396,6 @@ namespace pairing_recovery {
       const bool complete = offset == bytes.size() && ::fsync(file) == 0;
       const int close_result = ::close(file);
       require(complete && close_result == 0, "Could not persist recovery files; the incomplete output directory must not be used.");
-#endif
     }
     bool usable_auxiliary_snapshot(const std::optional<std::string> &snapshot) {
       if (!snapshot) {
@@ -679,61 +613,8 @@ namespace pairing_recovery {
     }
     return run(argc - 2, argv + 2, out, error);
   }
-#ifdef _WIN32
-  std::optional<int> dispatch_windows_command_line(const wchar_t *command_line, std::ostream &out, std::ostream &error) {
-    try {
-      require(command_line && *command_line, "Could not read the wide recovery command line.");
-      int count = 0;
-      auto *wide = CommandLineToArgvW(command_line, &count);
-      require(wide != nullptr, "Could not parse the wide recovery command line.");
-      const auto release = [](wchar_t **arguments) {
-        LocalFree(arguments);
-      };
-      std::unique_ptr<wchar_t *, decltype(release)> owner(wide, release);
-      if (count < 2 || (std::wstring_view(wide[1]) != L"--pairing-recovery" && std::wstring_view(wide[1]) != L"--auxiliary-recovery")) {
-        return std::nullopt;
-      }
-      std::vector<std::string> utf8;
-      utf8.reserve(static_cast<std::size_t>(count));
-      for (int i = 0; i < count; ++i) {
-        const auto size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[i], -1, nullptr, 0, nullptr, nullptr);
-        require(size > 0, "Recovery arguments contain invalid Unicode.");
-        std::string converted(static_cast<std::size_t>(size), '\0');
-        require(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[i], -1, converted.data(), size, nullptr, nullptr) == size, "Could not convert recovery arguments to UTF-8.");
-        converted.pop_back();  // The conversion count includes the terminating NUL.
-        utf8.push_back(std::move(converted));
-      }
-      std::vector<const char *> arguments;
-      arguments.reserve(utf8.size());
-      for (const auto &argument : utf8) {
-        arguments.push_back(argument.c_str());
-      }
-      return dispatch(count, arguments.data(), out, error);
-    } catch (const recovery_error_t &exception) {
-      error << exception.what() << '\n';
-    } catch (const std::exception &) {
-      error << "Could not prepare Unicode recovery arguments; no snapshots were changed.\n";
-    }
-    return 2;
-  }
-#endif
 
   std::optional<int> dispatch_native(int argc, const char *const argv[], std::ostream &out, std::ostream &error) {
-#ifdef _WIN32
-    // Only these ASCII flags are read from CRT argv. All actual arguments come
-    // from UTF-16: ACP argv may already have replaced non-ACP characters with '?'.
-    // Do not reinterpret or change encoding for unrelated host CLI options.
-    if (argc < 2 || (std::string_view(argv[1]) != "--pairing-recovery" && std::string_view(argv[1]) != "--auxiliary-recovery")) {
-      return std::nullopt;
-    }
-    const auto result = dispatch_windows_command_line(GetCommandLineW(), out, error);
-    if (!result) {
-      error << "Wide recovery command line did not match the explicit recovery flag.\n";
-      return 2;
-    }
-    return result;
-#else
     return dispatch(argc, argv, out, error);
-#endif
   }
 }  // namespace pairing_recovery

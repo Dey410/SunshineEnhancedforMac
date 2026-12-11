@@ -4,7 +4,7 @@ import argparse,re,subprocess,tempfile
 parser=argparse.ArgumentParser();parser.add_argument('--compiler',default='clang++');args=parser.parse_args()
 root=Path(__file__).resolve().parents[2]
 source=(root/'src/nvhttp.cpp').read_text()
-blocks=re.findall(r'#ifdef __APPLE__\n(      // Bring the client[^#]+?)#endif',source)
+blocks=re.findall(r'(      // Bring the client.*?\n      if \(launch_session->role[\s\S]*?\n      \}\n)',source)
 assert len(blocks)==2, 'Expected launch and resume display preparation gates'
 role=re.search(r'enum class role_e[^;]+;', (root/'src/remote_session.h').read_text()).group()
 base=r"""

@@ -15,8 +15,4 @@ namespace pairing_recovery {
   // never from potentially lossy ACP-encoded CRT argv. Other CLI flags fall through.
   std::optional<int> dispatch_native(int argc, const char *const argv[], std::ostream &out, std::ostream &error);
 
-#ifdef _WIN32
-  // Shared production parser/converter, exposed for Windows boundary tests.
-  std::optional<int> dispatch_windows_command_line(const wchar_t *command_line, std::ostream &out, std::ostream &error);
-#endif
 }  // namespace pairing_recovery

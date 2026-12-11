@@ -1,16 +1,16 @@
-"""Compile actual encoder initialization and platform functions with deterministic OS seams."""
+"""Compile the actual VideoToolbox encoder initialization with deterministic OS seams."""
 from pathlib import Path
 import argparse, subprocess, tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2])
 parser.add_argument('--compiler', default='clang++')
-parser.add_argument('--only', choices=['videotoolbox', 'thread_name', 'wayland_mode'], action='append')
+parser.add_argument('--only', choices=['videotoolbox'], action='append')
 args = parser.parse_args()
 root=args.repo
 programs={}
 video=(root/'src/video.cpp').read_text()
 start=video.index('  encoder_t videotoolbox {')
-block=video[start:video.index('\n#endif',start)]
+block=video[start:video.index('\n  };\n',start)+len('\n  };')]
 programs['videotoolbox']=r'''
 #include <algorithm>
 #include <cassert>
@@ -48,60 +48,6 @@ int main() {
  }
 }
 '''.replace('@BLOCK@',block)
-common=r'''
-#include <cassert>
-#include <cstdint>
-#include <sstream>
-#include <string>
-#include <string_view>
-using namespace std::literals;
-struct log_t {template<class T> log_t &operator<<(const T &) {return *this;}} logger;
-#define BOOST_LOG(level) logger
-'''
-linux=(root/'src/platform/linux/misc.cpp').read_text()
-start=linux.index('  void set_thread_name(')
-body=linux[start:linux.index('\n  void enable_mouse_keys()',start)]
-# Keep the OS seams distinct from declarations pulled in by the host C++ library.
-body=body.replace('pthread_self()', 'fixture_pthread_self()').replace('pthread_setname_np(', 'fixture_pthread_setname_np(')
-programs['thread_name']=common+r'''
-#define pthread_self fixture_pthread_self
-#define pthread_setname_np fixture_pthread_setname_np
-std::string captured;
-int fixture_pthread_self(){return 1;}
-void fixture_pthread_setname_np(int,const char *name) {captured=name;}
-@BODY@
-int main(){
- set_thread_name("short");assert(captured=="short");
- set_thread_name("123456789012345");assert(captured=="123456789012345");
- set_thread_name("1234567890123456");assert(captured=="123456789012345");
- set_thread_name("video::capture_sync");assert(captured=="video::capture_");
- set_thread_name("");assert(captured.empty());
-}
-'''.replace('@BODY@',body)
-wayland=(root/'src/platform/linux/wayland.cpp').read_text()
-start=wayland.index('  void monitor_t::wl_mode(')
-body=wayland[start:wayland.index('\n  void monitor_t::listen(',start)]
-programs['wayland_mode']=common+r'''
-struct wl_output{};
-constexpr unsigned WL_OUTPUT_MODE_CURRENT=1,WL_OUTPUT_MODE_PREFERRED=2;
-struct monitor_t {
- struct {int width=-1,height=-1,logical_width=900,logical_height=600,offset_x=41,offset_y=42;} viewport;
- void wl_mode(wl_output *,std::uint32_t,std::int32_t,std::int32_t,std::int32_t);
-};
-@BODY@
-int main(){
- monitor_t monitor;
- monitor.wl_mode(nullptr,WL_OUTPUT_MODE_PREFERRED,1280,720,60000);
- assert(monitor.viewport.width==-1 && monitor.viewport.height==-1);
- monitor.wl_mode(nullptr,WL_OUTPUT_MODE_CURRENT,1920,1080,60000);
- monitor.wl_mode(nullptr,0,2560,1440,60000);
- assert(monitor.viewport.width==1920 && monitor.viewport.height==1080);
- monitor.wl_mode(nullptr,WL_OUTPUT_MODE_CURRENT|WL_OUTPUT_MODE_PREFERRED,3840,2160,60000);
- assert(monitor.viewport.width==3840 && monitor.viewport.height==2160);
- assert(monitor.viewport.logical_width==900 && monitor.viewport.logical_height==600);
- assert(monitor.viewport.offset_x==41 && monitor.viewport.offset_y==42);
-}
-'''.replace('@BODY@',body)
 failed=[]
 with tempfile.TemporaryDirectory(prefix='small-native-') as tmp:
  for name,program in programs.items():

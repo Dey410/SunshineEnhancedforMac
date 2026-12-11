@@ -49,11 +49,7 @@ namespace audio {
           if (message == "There will be no audio") BOOST_LOG(warning) << message;
           else BOOST_LOG(info) << message;
         },
-#if defined(_WIN32) || defined(__linux__)
-        true,
-#else
         false,
-#endif
       }};
       return manager;
     }
@@ -388,9 +384,6 @@ namespace audio {
     BOOST_LOG(info) << "Selected audio sink: "sv << sink;
 
     bool capture_only = false;
-#ifdef _WIN32
-    capture_only = policy::capture_sink_without_routing(config::audio.sink_capture_only, config::audio.sink, config::audio.virtual_sink, sink);
-#endif
     if (context_manager().assign(*ref.get(), sink, capture_only)) return;
 
     auto frame_size = config.packetDuration * stream.sampleRate / 1000;
@@ -485,12 +478,8 @@ namespace audio {
   }
 
   std::shared_ptr<void> capture_before_display_change(bool input_only) {
-#ifdef _WIN32
-    return context_manager().before_display_change(config::audio.stream, input_only);
-#else
     (void) input_only;
     return {};
-#endif
   }
 
   void app_termination_requested() { context_manager().app_termination_requested(); }

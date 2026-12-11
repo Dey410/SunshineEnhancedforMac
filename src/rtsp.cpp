@@ -28,10 +28,6 @@ extern "C" {
 // lib includes
 #include <boost/asio.hpp>
 #include <boost/bind.hpp>
-#ifdef _WIN32
-  #include <sddl.h>
-  #include <windows.h>
-#endif
 
 // local includes
 #include "app_audio_termination.h"
@@ -45,11 +41,6 @@ extern "C" {
 #include "nvhttp.h"
 #include "pyrowave_protocol.h"
 #include "pyrowave_bandwidth.h"
-#if defined(_WIN32)
-  #include "platform/windows/misc.h"
-#elif defined(__linux__)
-  #include "platform/linux/routed_link.h"
-#endif
 #include "hardware_metrics_session.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
@@ -57,10 +48,8 @@ extern "C" {
 #include "sync.h"
 #include "thread_pool.h"
 #include "video.h"
-#ifdef __APPLE__
-  #include "platform/macos/virtual_microphone.h"
-  #include "usb_stream_tunnel.h"
-#endif
+#include "platform/macos/virtual_microphone.h"
+#include "usb_stream_tunnel.h"
 
 namespace asio = boost::asio;
 
@@ -69,85 +58,16 @@ using asio::ip::udp;
 
 using namespace std::literals;
 
-#ifdef _WIN32
-namespace {
-  constexpr wchar_t kVulkanHdrLayerGlobalActiveEventName[] = L"Global\\SunshineVirtualHdrActive";
-  constexpr wchar_t kVulkanHdrLayerLocalActiveEventName[] = L"Local\\SunshineVirtualHdrActive";
-
-  std::mutex g_vulkan_hdr_layer_event_mutex;
-  HANDLE g_vulkan_hdr_layer_global_event = nullptr;
-  HANDLE g_vulkan_hdr_layer_local_event = nullptr;
-
-  HANDLE create_vulkan_hdr_active_event(const wchar_t *name) {
-    PSECURITY_DESCRIPTOR security_descriptor = nullptr;
-    SECURITY_ATTRIBUTES security_attributes {};
-    security_attributes.nLength = sizeof(security_attributes);
-    security_attributes.bInheritHandle = FALSE;
-
-    SECURITY_ATTRIBUTES *security_attributes_ptr = nullptr;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-          L"D:P(A;;GA;;;WD)",
-          SDDL_REVISION_1,
-          &security_descriptor,
-          nullptr
-        )) {
-      security_attributes.lpSecurityDescriptor = security_descriptor;
-      security_attributes_ptr = &security_attributes;
-    }
-
-    HANDLE event = CreateEventW(security_attributes_ptr, TRUE, FALSE, name);
-    if (security_descriptor) {
-      LocalFree(security_descriptor);
-    }
-    return event;
-  }
-
-  void ensure_vulkan_hdr_active_events() {
-    if (!g_vulkan_hdr_layer_global_event) {
-      g_vulkan_hdr_layer_global_event = create_vulkan_hdr_active_event(kVulkanHdrLayerGlobalActiveEventName);
-    }
-    if (!g_vulkan_hdr_layer_local_event) {
-      g_vulkan_hdr_layer_local_event = create_vulkan_hdr_active_event(kVulkanHdrLayerLocalActiveEventName);
-    }
-  }
-
-  void set_vulkan_hdr_layer_streaming_active(bool active) {
-    std::scoped_lock lock {g_vulkan_hdr_layer_event_mutex};
-    ensure_vulkan_hdr_active_events();
-
-    bool signaled = false;
-    for (HANDLE event : {g_vulkan_hdr_layer_global_event, g_vulkan_hdr_layer_local_event}) {
-      if (!event) {
-        continue;
-      }
-      if (active) {
-        signaled = SetEvent(event) || signaled;
-      } else {
-        signaled = ResetEvent(event) || signaled;
-      }
-    }
-
-    if (active && !signaled) {
-      BOOST_LOG(warning) << "Failed to signal Vulkan HDR layer streaming state.";
-    }
-  }
-}  // namespace
-#else
 namespace {
   // The Vulkan HDR layer only exists on Windows.
   void set_vulkan_hdr_layer_streaming_active(bool) {}
 }  // namespace
-#endif
 
 namespace {
   // Whether this host plays clients' microphones: on macOS, when stream_mic is on and the
   // virtual microphone is installed. Clients without the stream skip their microphone.
   bool mic_available() {
-#ifdef __APPLE__
     return config::audio.stream_mic && platf::macos_virtual_microphone::installed();
-#else
-    return false;
-#endif
   }
 }  // namespace
 
@@ -207,9 +127,7 @@ namespace rtsp_stream {
     // PyroWave runs TrueHDR on its own conversion device on both platforms.
     config.rtx_hdr_active = config::runtime_config_override_enabled("rtx_hdr") &&
                             config::video.rtx_hdr.enabled &&
-#if !defined(SUNSHINE_ENABLE_NV_TRUEHDR)
                             config.videoFormat != pyrowave::protocol::BITSTREAM_FORMAT &&
-#endif
                             config.dynamicRange > 0 &&
                             !config.prefer_sdr_10bit &&
                             !config.force_sdr;
@@ -1564,9 +1482,6 @@ namespace rtsp_stream {
       if (!lifecycle_lock_held) {
         lifecycle_lock.unlock();
       }
-#ifdef _WIN32
-      set_vulkan_hdr_layer_streaming_active(vulkan_hdr_layer_active);
-#endif
       for (auto &session : to_cleanup) {
         stream::session::stop(*session);
         stream::session::join(*session, lifecycle_lock_held);
@@ -2683,14 +2598,6 @@ namespace rtsp_stream {
 
     if (pyrowave_session) {
       std::uint64_t routed_bps = 0;
-#if defined(_WIN32) || defined(__linux__)
-      boost::system::error_code local_ec, remote_ec;
-      const auto local = socket->sock.local_endpoint(local_ec);
-      const auto remote = socket->sock.remote_endpoint(remote_ec);
-      if (!local_ec && !remote_ec) {
-        routed_bps = platf::routed_link_bps(local.address(), remote.address());
-      }
-#endif
       const auto link_kbps = pyrowave::bandwidth::pacing_link_bps(routed_bps, config.monitor.pyrowave_peer_link_bps) / 1000;
       if (link_kbps > 0) {
         config.monitor.pyrowave_link_bitrate_limit_kbps = static_cast<int>(
@@ -2778,7 +2685,6 @@ namespace rtsp_stream {
       return false;
     }
 
-#ifdef __APPLE__
     // VoidLink's wired streaming: a launch that claimed a direct USB video channel must ask for it,
     // and a client may ask for it only with one.
     if (const auto usb_video = args.find(usb_stream_tunnel::announce_video_version); session->direct_usb_video || usb_video != args.end()) {
@@ -2791,7 +2697,6 @@ namespace rtsp_stream {
         return false;
       }
     }
-#endif
 
     // Check that any required encryption is enabled
     auto encryption_mode = net::encryption_mode_for_address(socket->sock.remote_endpoint().address());

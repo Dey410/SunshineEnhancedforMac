@@ -21,9 +21,7 @@
 
 // lib includes
 #include <boost/core/noncopyable.hpp>
-#ifndef _WIN32
-  #include <boost/asio.hpp>
-#endif
+#include <boost/asio.hpp>
 
 // local includes
 #include "audio.h"
@@ -31,7 +29,6 @@
 #include "src/input_geometry_snapshot.h"
 #include "src/boost_process_shim.h"
 #include "src/config.h"
-#include "src/amf/amf_initialization_policy.h"
 #include "src/host_stats_types.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
@@ -55,14 +52,6 @@ struct AVDictionary;
 namespace video {
   struct config_t;
 }  // namespace video
-
-namespace nvenc {
-  class nvenc_base;
-}
-
-namespace amf {
-  class amf_encoder;
-}
 
 namespace platf {
   class display_t;
@@ -619,11 +608,7 @@ namespace platf {
     bool rtx_hdr_active = false;
 
     virtual bool supports_rtx_hdr() const {
-#ifdef _WIN32
-      return true;
-#else
       return false;
-#endif
     }
 
     // Authoritative HDR metadata for the stream, resolved once at device creation so the
@@ -640,14 +625,6 @@ namespace platf {
 
     virtual bool initialize_hardware_device() {
       return true;
-    }
-
-    virtual std::shared_ptr<display_t> release_display_lease_for_initialization() {
-      return {};
-    }
-
-    virtual void restore_display_lease_after_initialization(std::shared_ptr<display_t> display) {
-      (void) display;
     }
 
     virtual bool is_codec_supported(std::string_view name, const video::config_t &config) {
@@ -693,46 +670,6 @@ namespace platf {
     };
   };
 
-  struct nvenc_encode_device_t: encode_device_t {
-    virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
-
-    virtual bool prepare_to_destroy() {
-      return true;
-    }
-
-    nvenc::nvenc_base *nvenc = nullptr;
-  };
-
-  struct amf_encode_device_t: encode_device_t {
-    // Set only by the AMF runtime/component boundary; D3D/capture preparation
-    // failures must never authorize an implementation fallback.
-    ::amf::lifecycle::initialization_failure_e initialization_failure = ::amf::lifecycle::initialization_failure_e::device_or_capture;
-    // Native backends prepare only non-driver state on the capture thread.
-    // D3D/AMF construction is invoked by the bounded initialization worker.
-    virtual bool initialize_hardware_device() {
-      return true;
-    }
-    virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
-    virtual bool finish_encoder_initialization(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) {
-      (void) client_config;
-      (void) colorspace;
-      return true;
-    }
-
-    // Native AMF initialization is watchdog-bounded. A timed-out worker must not
-    // retain the capture display generation forever; Windows detaches this lease
-    // while Init runs and restores it only after successful ownership transfer.
-    virtual std::shared_ptr<display_t> release_display_lease_for_initialization() {
-      return {};
-    }
-    virtual void restore_display_lease_after_initialization(std::shared_ptr<display_t> display) {
-      (void) display;
-    }
-
-    amf::amf_encoder *amf = nullptr;
-  };
-
-#ifdef __APPLE__
   struct vt_encoded_frame_t {
     std::vector<std::uint8_t> data;
     std::uint64_t frame_index = 0;
@@ -751,7 +688,6 @@ namespace platf {
       hdr_metadata_valid = true;
     }
   };
-#endif
 
   class display_t {
   public:
@@ -853,25 +789,9 @@ namespace platf {
       return nullptr;
     }
 
-    // Windows legacy AMF alone needs D3D creation deferred into its watchdog.
-    // Other AVCodec backends retain their established synchronous behavior.
-    virtual std::unique_ptr<avcodec_encode_device_t> make_deferred_avcodec_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-    virtual std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-    virtual std::unique_ptr<amf_encode_device_t> make_amf_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-#ifdef __APPLE__
     virtual std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) {
       return nullptr;
     }
-#endif
 
     virtual bool is_hdr() {
       return false;
@@ -942,10 +862,6 @@ namespace platf {
     int width, height;
     int logical_width, logical_height;
     std::string input_output_name;
-#ifdef __linux__
-    // Connector actually opened, used to verify explicit switches before delivering frames.
-    std::string captured_connector;
-#endif
 
   protected:
     // collect capture timing data (at loglevel debug)
@@ -1175,12 +1091,6 @@ namespace platf {
   void button_mouse(input_t &input, int button, bool release);
   void scroll(input_t &input, int distance);
   void hscroll(input_t &input, int distance);
-#ifdef _WIN32
-  // The active Windows HID backend accepts only whole wheel detents.
-  bool mouse_requires_scroll_ticks(input_t &input);
-  // HID keyboard keys use the Windows keyboard stack's own repeat handling.
-  bool keyboard_uses_native_repeat(input_t &input, std::uint16_t key);
-#endif
   void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   void unicode(input_t &input, char *utf8, int size);
@@ -1263,7 +1173,6 @@ namespace platf {
 
   namespace publish {
     [[nodiscard]] std::unique_ptr<deinit_t> start();
-#ifdef __APPLE__
     /**
      * @brief Create a lifecycle controller for macOS Bonjour discovery that supports live hot-apply toggling.
      * @param initial_enabled Whether discovery should be registered immediately.
@@ -1276,7 +1185,6 @@ namespace platf {
      * @param enabled Desired discovery state.
      */
     void set_enabled(bool enabled);
-#endif
   }
 
   [[nodiscard]] std::unique_ptr<deinit_t> init();

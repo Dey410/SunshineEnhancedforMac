@@ -34,7 +34,3 @@
 	path = third-party/BlackHole
 	url = https://github.com/ExistentialAudio/BlackHole.git
 	branch = master
-[submodule "third-party/nv-codec-headers"]
-	path = third-party/nv-codec-headers
-	url = https://github.com/FFmpeg/nv-codec-headers.git
-	branch = master

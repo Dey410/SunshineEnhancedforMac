@@ -125,11 +125,7 @@ namespace config {
     consume(vars, "steam_autosync_remove_uninstalled", result.autosync_remove_uninstalled);
     consume(vars, "steam_include_tools", result.include_tools);
     parse_exclusions(vars, result);
-#if defined(__linux__)
-    return normalize_steam_policy(result, true);
-#else
     return normalize_steam_policy(result, false);
-#endif
   }
 
   void apply_steam(std::unordered_map<std::string, std::string> &vars) {

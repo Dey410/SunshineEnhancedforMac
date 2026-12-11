@@ -40,12 +40,6 @@
 #include <Simple-Web-Server/crypto.hpp>
 #include <Simple-Web-Server/server_https.hpp>
 
-#ifdef _WIN32
-  #include "platform/windows/misc.h"
-
-  #include <vector>
-  #include <Windows.h>
-#endif
 // local includes
 #include "config.h"
 #include "config_http_log_policy.h"
@@ -61,14 +55,8 @@
 #include "jthread.h"
 #include "https_listener_diagnostics.h"
 #include "platform/common.h"
-#ifdef _WIN32
-  #include "src/platform/windows/image_convert.h"
-
-#endif
-#ifdef __APPLE__
-  #include "platform/macos/permissions.h"
-  #include "platform/macos/virtual_display.h"
-#endif
+#include "platform/macos/permissions.h"
+#include "platform/macos/virtual_display.h"
 #include "logging.h"
 #include "log_export.h"
 #include "network.h"
@@ -84,60 +72,19 @@
 #include "video.h"
 #include "webrtc_stream.h"
 
-#ifdef _WIN32
-  #include "platform/windows/service_startup.h"
-  #include "platform/windows/virtual_display_cleanup.h"
-  #include "platform/windows/display_helper_v2/win_scheduled_task_manager.h"
-  #include "platform/windows/virtual_display.h"
-#elif defined(__linux__)
-  #include "platform/linux/capture_status.h"
-  #include "platform/linux/private_display.h"
-  #include "src/platform/linux/display_backend.h"
-#endif
-
 #include <nlohmann/json.hpp>
-#if defined(_WIN32)
-  #include "platform/windows/misc.h"
-  #include "src/platform/windows/ipc/misc_utils.h"
-  #include "src/platform/windows/playnite_integration.h"
-  #include "src/platform/windows/playnite_sync.h"
-
-  #include <windows.h>
-#endif
 #ifdef uuid_t
   #undef uuid_t
-#endif
-#if defined(_WIN32)
-  #include "platform/windows/misc.h"
-
-  #include <KnownFolders.h>
-  #include <ShlObj.h>
-  #include <windows.h>
 #endif
 #include "display_helper_integration.h"
 #include "process.h"
 #include "utility.h"
 #include "uuid.h"
 
-#ifdef _WIN32
-  #include "platform/windows/utils.h"
-#endif
-
 using namespace std::literals;
 namespace pt = boost::property_tree;
 
 namespace confighttp {
-#ifdef _WIN32
-  /**
-   * @brief Reports whether ViGEmBus is needed for the configured gamepad backend.
-   * @return `true` unless a selected VHF backend is ready to provide controllers.
-   */
-  static bool is_vigem_required() {
-    const bool vhf_allowed = config::input.gamepad == "auto" ||
-                             config::input.gamepad.starts_with("vhf");
-    return !vhf_allowed || !platf::is_virtual_gamepad_driver_available();
-  }
-#endif
 
   // Helper: sort apps by their 'name' field, if present
   static void sort_apps_by_name(nlohmann::json &file_tree) {
@@ -182,7 +129,6 @@ namespace confighttp {
       file_tree["apps"] = nlohmann::json::array();
     }
 
-#ifdef __APPLE__
     // macOS has neither: the desktop apps extend or replace the Mac's displays instead.
     auto &apps = file_tree["apps"];
     const auto before = apps.size();
@@ -191,43 +137,6 @@ namespace confighttp {
       app = remote ? apps.erase(app) : std::next(app);
     }
     return apps.size() != before;
-#else
-    bool changed = false;
-    for (const auto control : {remote_session::control_e::input, remote_session::control_e::monitor}) {
-      const auto synthetic = remote_session::synthetic(control);
-      const auto key = control == remote_session::control_e::input ? "input" : "monitor";
-      if (file_tree.contains("removed-system-apps") && file_tree["removed-system-apps"].is_object() &&
-          file_tree["removed-system-apps"].contains(key)) continue;
-      const auto artwork = remote_session::synthetic_artwork_filename(control);
-      if (!artwork) {
-        continue;
-      }
-
-      const auto default_image = std::string {"remote-session/"} + std::string {*artwork};
-      const auto configured_name = control == remote_session::control_e::input ? "Remote Input" : "Remote Monitor";
-      const auto index = find_app_index_by_uuid(file_tree["apps"], synthetic.uuid, false);
-      if (!index) {
-        file_tree["apps"].push_back({
-          {"name", configured_name},
-          {"uuid", synthetic.uuid},
-          {"image-path", default_image},
-        });
-        changed = true;
-        continue;
-      }
-
-      auto &app = file_tree["apps"][*index];
-      if (app.value("name", std::string {}) != configured_name) {
-        app["name"] = configured_name;
-        changed = true;
-      }
-      if (!app.contains("image-path") || !app["image-path"].is_string() || app["image-path"].get<std::string>().empty()) {
-        app["image-path"] = default_image;
-        changed = true;
-      }
-    }
-    return changed;
-#endif
   }
 
   std::optional<size_t> resolve_app_index_token(const nlohmann::json &apps_node, const std::string &token) {
@@ -442,15 +351,6 @@ namespace confighttp {
              key == "rtx_hdr_peak_brightness";
     }
 
-#if defined(_WIN32) || defined(__linux__)
-    std::string encode_config_override_value(const nlohmann::json &value) {
-      if (value.is_string()) {
-        return value.get<std::string>();
-      }
-      return value.dump();
-    }
-#endif
-
     void normalize_adapter_config_pair(nlohmann::json &config_object) {
       if (!config_object.is_object()) {
         return;
@@ -521,11 +421,9 @@ namespace confighttp {
           continue;
         }
 
-#ifdef __APPLE__
         if (key == "dd_virtual_display_scale" || key == "enable_discovery") {
           continue;
         }
-#endif
 
         if (is_rtx_hdr_live_key(key)) {
           continue;
@@ -581,54 +479,12 @@ namespace confighttp {
   void bad_request(resp_https_t response, req_https_t request, const std::string &error_message);
   void getAppCover(resp_https_t response, req_https_t request);
 
-#if defined(_WIN32) || defined(__linux__)
-  // Platform-neutral frame limiter status (RTSS/NVCP on Windows, MangoHUD on Linux).
-  void getFrameLimiterStatus(resp_https_t response, req_https_t request);
-#endif
-
   // Steam provider endpoints are available on every supported host. The
   // handlers remain provider-local in confighttp_steam.cpp.
   void getSteamStatus(resp_https_t response, req_https_t request);
   void getSteamGames(resp_https_t response, req_https_t request);
   void postSteamForceSync(resp_https_t response, req_https_t request);
   void postSteamLaunch(resp_https_t response, req_https_t request);
-
-#ifdef __linux__
-  void getLutrisStatus(resp_https_t response, req_https_t request);
-  void getLutrisGames(resp_https_t response, req_https_t request);
-  void postLutrisForceSync(resp_https_t response, req_https_t request);
-  void postLutrisLaunch(resp_https_t response, req_https_t request);
-#endif
-
-#ifdef _WIN32
-  // Forward declarations for Playnite handlers implemented in confighttp_playnite.cpp
-  void getPlayniteStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void installPlaynite(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void uninstallPlaynite(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getPlayniteGames(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getPlayniteCategories(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteForceSync(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteCover(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteLaunch(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  // Helper to keep confighttp.cpp free of Playnite details
-  void enhance_app_with_playnite_cover(nlohmann::json &input_tree);
-  void enhance_app_with_playnite_icon(nlohmann::json &input_tree);
-  // New: download Playnite-related logs as a ZIP
-
-  // RTSS status endpoint (Windows-only)
-  void getRtssStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getLosslessScalingStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void downloadPlayniteLogs(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getCrashDumpStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postCrashDumpDismiss(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getCrashBundleManifest(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void downloadCrashBundle(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  // Display helper: export current OS state as golden restore snapshot
-  void postExportGoldenDisplay(resp_https_t response, req_https_t request);
-  // Helper log readers (Windows-only)
-  bool is_helper_log_source(const std::string &source);
-  bool read_helper_log(const std::string &source, std::string &out);
-#endif
 
   enum class op_e {
     ADD,  ///< Add client
@@ -1155,184 +1011,6 @@ namespace confighttp {
     }
   }
 
-#ifdef _WIN32
-  /**
-   * @brief Validate refresh capabilities for a display via EDID for frame generation health checks.
-   * @api_examples{/api/framegen/edid-refresh?device_id=\\.\DISPLAY1| GET| {"status":true,"targets":[{"hz":120,"supported":true,"method":"range"}]}}
-   */
-  void getFramegenEdidRefresh(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    try {
-      const auto query = request->parse_query_string();
-      auto read_first = [&](std::initializer_list<std::string> keys) -> std::string {
-        for (const auto &key : keys) {
-          const auto it = query.find(key);
-          if (it != query.end()) {
-            auto value = boost::algorithm::trim_copy(it->second);
-            if (!value.empty()) {
-              return value;
-            }
-          }
-        }
-        return {};
-      };
-
-      std::string device_hint = read_first({"device_id", "device", "id", "display"});
-      if (device_hint.empty()) {
-        bad_request(response, request, "device_id query parameter is required");
-        return;
-      }
-
-      std::vector<int> targets {120, 180, 240, 288};
-      if (const auto it = query.find("targets"); it != query.end()) {
-        std::vector<int> parsed;
-        std::vector<std::string> parts;
-        boost::split(parts, it->second, boost::is_any_of(","));
-        for (auto part : parts) {
-          boost::algorithm::trim(part);
-          if (part.empty()) {
-            continue;
-          }
-          try {
-            int hz = std::stoi(part);
-            if (hz > 0) {
-              parsed.push_back(hz);
-            }
-          } catch (...) {
-            // ignore invalid entries
-          }
-        }
-        if (!parsed.empty()) {
-          targets = std::move(parsed);
-        }
-      }
-
-      auto result = display_helper_integration::framegen_edid_refresh_support(device_hint, targets);
-      nlohmann::json out;
-      if (!result) {
-        out["status"] = false;
-        out["error"] = "Display device not found for EDID refresh validation.";
-        send_response(response, out);
-        return;
-      }
-
-      out["status"] = true;
-      out["device_id"] = result->device_id;
-      out["device_label"] = result->device_label;
-      out["edid_present"] = result->edid_present;
-      if (result->max_vertical_hz) {
-        out["max_vertical_hz"] = *result->max_vertical_hz;
-      }
-      if (result->max_timing_hz) {
-        out["max_timing_hz"] = *result->max_timing_hz;
-      }
-
-      nlohmann::json targets_json = nlohmann::json::array();
-      for (const auto &entry : result->targets) {
-        nlohmann::json target_json;
-        target_json["hz"] = entry.hz;
-        target_json["supported"] = entry.supported.has_value() ? nlohmann::json(*entry.supported) : nlohmann::json(nullptr);
-        target_json["method"] = entry.method;
-        targets_json.push_back(std::move(target_json));
-      }
-      out["targets"] = std::move(targets_json);
-
-      send_response(response, out);
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    } catch (...) {
-      bad_request(response, request, "Failed to validate display refresh via EDID.");
-    }
-  }
-
-  /**
-   * @brief Health check for ViGEm (Virtual Gamepad) installation on Windows.
-   * @api_examples{/api/health/vigem| GET| {"installed":true,"version":"<hint>"}}
-   */
-  void getVigemHealth(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    try {
-      std::string version;
-      bool installed = platf::is_vigem_installed(&version);
-      nlohmann::json out;
-      out["installed"] = installed;
-      // ViGEmBus is only a requirement when nothing else can provide a virtual controller.
-      out["required"] = is_vigem_required();
-      if (!version.empty()) {
-        out["version"] = version;
-      }
-      send_response(response, out);
-    } catch (...) {
-      bad_request(response, request, "Failed to evaluate ViGEm health");
-    }
-  }
-
-  // Serialize registry changes with config saves, including deferred reloads.
-  std::mutex config_write_mutex;
-
-  bool read_vulkan_hdr_layer_preference() {
-    std::ifstream file {config::sunshine.config_file, std::ios::binary};
-    if (!file) {
-      throw std::runtime_error("Unable to read the saved Vulkan HDR layer setting.");
-    }
-    const std::string contents {std::istreambuf_iterator<char> {file}, std::istreambuf_iterator<char> {}};
-    return config::vulkan_hdr_layer_preference(contents);
-  }
-
-  /**
-   * @brief Health check for the Sunshine Vulkan HDR implicit layer (virtual-display HDR support).
-   * @details `installed` reflects the actual HKLM registration; `enabled` reflects the configured
-   *          desired state. The web UI warns when the layer is desired but not installed.
-   * @api_examples{/api/health/vulkan-hdr-layer| GET| {"installed":true,"enabled":true}}
-   */
-  void getVulkanHdrLayerHealth(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    try {
-      const std::lock_guard lock {config_write_mutex};
-      nlohmann::json out;
-      out["installed"] = platf::is_vulkan_hdr_layer_registered();
-      out["enabled"] = read_vulkan_hdr_layer_preference();
-      send_response(response, out);
-    } catch (...) {
-      bad_request(response, request, "Failed to evaluate Vulkan HDR layer health");
-    }
-  }
-
-  /**
-   * @brief (Re)register the Sunshine Vulkan HDR implicit layer (repair action for the warning banner).
-   * @details Repairs a missing registration when the saved preference enables it.
-   *          Requires SYSTEM/admin rights (Sunshine's service runs as SYSTEM).
-   * @api_examples{/api/health/vulkan-hdr-layer/register| POST| {"status":true,"installed":true,"enabled":true}}
-   */
-  void postVulkanHdrLayerRegister(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    try {
-      const std::lock_guard lock {config_write_mutex};
-      if (!read_vulkan_hdr_layer_preference()) {
-        bad_request(response, request, "The Vulkan HDR layer is disabled in Settings.");
-        return;
-      }
-      const bool ok = platf::set_vulkan_hdr_layer_enabled(true);
-      nlohmann::json out;
-      out["status"] = ok;
-      out["installed"] = platf::is_vulkan_hdr_layer_registered();
-      out["enabled"] = true;
-      send_response(response, out);
-    } catch (...) {
-      bad_request(response, request, "Failed to register Vulkan HDR layer");
-    }
-  }
-#endif
-
   /**
    * @brief Send a 404 Not Found response.
    * @param response The HTTP response object.
@@ -1577,10 +1255,6 @@ namespace confighttp {
       nlohmann::json file_tree = nlohmann::json::parse(content);
       const auto original_file_tree = file_tree;
 
-#ifdef _WIN32
-      // No auto-insert here; controlled by config 'playnite_fullscreen_entry_enabled'.
-#endif
-
       // Legacy versions of Sunshine used strings for boolean and integers, let's convert them
       // List of keys to convert to boolean
       std::vector<std::string> boolean_keys = {
@@ -1789,11 +1463,9 @@ namespace confighttp {
       nlohmann::json restorable = nlohmann::json::array();
       const auto &apps = file_tree["apps"];
       for (const auto &[key, name] : std::array<std::pair<const char *, const char *>, 3> {{{"desktop", "Desktop"}, {"monitor", "Remote Monitor"}, {"input", "Remote Input"}}}) {
-#ifdef __APPLE__
         if (std::string_view {key} != "desktop") {
           continue;  // macOS has no Remote Monitor or Remote Input
         }
-#endif
         bool present = std::any_of(apps.begin(), apps.end(), [&](const auto &app) {
           if (!app.is_object()) return false;
           if (std::string_view {key} == "desktop") return app.value("name", std::string {}) == "Desktop";
@@ -1888,30 +1560,11 @@ namespace confighttp {
 
       if (input_tree.contains("config-overrides") && input_tree["config-overrides"].is_object()) {
         auto &overrides = input_tree["config-overrides"];
-        if (overrides.contains("nvenc_force_split_encode") && !overrides.contains("nvenc_split_encode")) {
-          overrides["nvenc_split_encode"] = overrides["nvenc_force_split_encode"];
-        }
-        overrides.erase("nvenc_force_split_encode");
         normalize_adapter_config_pair(overrides);
       }
 
       // If image-path omitted but we have a Playnite id, let Playnite helper resolve a cover (Windows)
-#ifdef _WIN32
-      enhance_app_with_playnite_cover(input_tree);
-      enhance_app_with_playnite_icon(input_tree);
-      try {
-        // A marked profile owns its literal identity even with Playnite metadata.
-        if (!remote_session::marked_monitor_profile(input_tree) &&
-            input_tree.contains("playnite-id") && input_tree["playnite-id"].is_string()) {
-          const auto playnite_id = input_tree["playnite-id"].get<std::string>();
-          if (!playnite_id.empty()) {
-            input_tree["uuid"] = platf::playnite::sync::policy::canonical_playnite_app_uuid(playnite_id);
-          }
-        }
-      } catch (...) {}
-#endif
 
-#ifndef _WIN32
       if ((input_tree.contains("gen1-framegen-fix") && input_tree["gen1-framegen-fix"].is_boolean() && input_tree["gen1-framegen-fix"].get<bool>()) ||
           (input_tree.contains("dlss-framegen-capture-fix") && input_tree["dlss-framegen-capture-fix"].is_boolean() && input_tree["dlss-framegen-capture-fix"].get<bool>())) {
         bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
@@ -1921,14 +1574,6 @@ namespace confighttp {
         bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
         return;
       }
-#else
-      // Migrate old field name to new for backward compatibility
-      if (input_tree.contains("dlss-framegen-capture-fix") && !input_tree.contains("gen1-framegen-fix")) {
-        input_tree["gen1-framegen-fix"] = input_tree["dlss-framegen-capture-fix"];
-      }
-      // Remove old field to avoid duplication
-      input_tree.erase("dlss-framegen-capture-fix");
-#endif
 
       const auto remote_control = configurable_remote_session(input_tree.value("uuid", ""));
       input_tree.erase("remote-session");
@@ -1993,12 +1638,6 @@ namespace confighttp {
 
       // Update apps file and refresh client cache
       confighttp::refresh_client_apps_cache(file_tree);
-#if defined(_WIN32) || defined(__linux__)
-      const auto edited_uuid = input_tree.value("uuid", ""s);
-      if (!edited_uuid.empty()) {
-        (void) proc::proc.update_active_app_live_rtx_hdr_overrides(edited_uuid);
-      }
-#endif
 
       // Prepare and send the output response.
       nlohmann::json outputTree;
@@ -2009,60 +1648,6 @@ namespace confighttp {
       bad_request(response, request, e.what());
     }
   }
-
-#if defined(_WIN32) || defined(__linux__)
-  void updateAppRtxHdrLive(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      if (!input_tree.is_object()) {
-        bad_request(response, request, "Request body must be a JSON object");
-        return;
-      }
-
-      const std::string uuid = input_tree.value("uuid", "");
-      if (uuid.empty()) {
-        bad_request(response, request, "Missing application UUID");
-        return;
-      }
-
-      std::unordered_map<std::string, std::string> rtx_hdr_overrides;
-      const auto overrides_it = input_tree.find("config-overrides");
-      if (overrides_it != input_tree.end()) {
-        if (!overrides_it->is_object()) {
-          bad_request(response, request, "config-overrides must be an object");
-          return;
-        }
-
-        for (const auto &item : overrides_it->items()) {
-          const std::string key = item.key();
-          if (!is_rtx_hdr_live_key(key) || item.value().is_null()) {
-            continue;
-          }
-          rtx_hdr_overrides[key] = encode_config_override_value(item.value());
-        }
-      }
-
-      nlohmann::json output_tree;
-      output_tree["status"] = true;
-      output_tree["applied"] = proc::proc.update_active_app_live_rtx_hdr_overrides(uuid, rtx_hdr_overrides);
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "UpdateAppRtxHdrLive: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-#endif
 
   /**
    * @brief Preview the configured artwork that Moonlight can receive.
@@ -2430,32 +2015,8 @@ namespace confighttp {
       nlohmann::json::array_t new_apps;
       new_apps.reserve(apps_node.size());
 
-#ifdef _WIN32
-      // Detect if the app being removed is the Playnite fullscreen launcher
-      auto is_playnite_fullscreen = [](const nlohmann::json &app) -> bool {
-        try {
-          if (app.contains("playnite-fullscreen") && app["playnite-fullscreen"].is_boolean() && app["playnite-fullscreen"].get<bool>()) {
-            return true;
-          }
-          if (app.contains("cmd") && app["cmd"].is_string()) {
-            auto s = app["cmd"].get<std::string>();
-            if (s.find("playnite-launcher") != std::string::npos && s.find("--fullscreen") != std::string::npos) {
-              return true;
-            }
-          }
-          if (app.contains("name") && app["name"].is_string() && app["name"].get<std::string>() == "Playnite (Fullscreen)") {
-            return true;
-          }
-        } catch (...) {}
-        return false;
-      };
-#endif
-
       std::size_t removed_count = 0;
       bool disabled_fullscreen_flag = false;
-#ifdef _WIN32
-      bool disable_fullscreen = false;
-#endif
 
       for (size_t i = 0; i < apps_node.size(); ++i) {
         const auto &app_entry = apps_node[i];
@@ -2481,14 +2042,6 @@ namespace confighttp {
 
         ++removed_count;
 
-#ifdef _WIN32
-        try {
-          if (is_playnite_fullscreen(app_entry)) {
-            disable_fullscreen = true;
-          }
-        } catch (...) {
-        }
-#endif
       }
 
       if (provider_maintenance && removed_count == 0) {
@@ -2505,24 +2058,6 @@ namespace confighttp {
         bad_request(response, request, std::string {error});
         return;
       }
-#ifdef _WIN32
-      if (disable_fullscreen) {
-        try {
-          {
-            const std::lock_guard lock {config_write_mutex};
-            auto current_cfg = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
-            current_cfg["playnite_fullscreen_entry_enabled"] = "false";
-            std::stringstream config_stream;
-            for (const auto &kv : current_cfg) {
-              config_stream << kv.first << " = " << kv.second << std::endl;
-            }
-            file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
-          }
-          config::apply_config_now();
-          disabled_fullscreen_flag = true;
-        } catch (...) {}
-      }
-#endif
 
       file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
       proc::refresh(config::stream.file_apps, false);
@@ -2545,11 +2080,9 @@ namespace confighttp {
     try {
       std::lock_guard lock {apps_file_mutex()};
       const auto key = request->path_match[1].str();
-#ifdef __APPLE__
       if (key != "desktop") {
         throw std::invalid_argument("macOS has no Remote Monitor or Remote Input");
       }
-#endif
       auto file_tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
       auto &apps = file_tree["apps"];
       if (!apps.is_array()) throw std::invalid_argument("Apps configuration missing or invalid");
@@ -2576,12 +2109,8 @@ namespace confighttp {
         restored = file_tree["removed-system-apps"][key];
         file_tree["removed-system-apps"].erase(key);
       } else if (key == "desktop") {
-#ifdef __APPLE__
         const bool prefer_zh = config::sunshine.locale.rfind("zh", 0) == 0;
         restored = {{"name", prefer_zh ? "桌面" : "Desktop"}, {"image-path", "desktop-auto.png"}, {"virtual-display-layout", "automatic"}, {"allow-client-commands", false}, {"uuid", uuid_util::uuid_t::generate().string()}};
-#else
-        restored = {{"name", "Desktop"}, {"image-path", "desktop.png"}, {"uuid", uuid_util::uuid_t::generate().string()}};
-#endif
       } else {
         restored = {{"name", key == "input" ? "Remote Input" : "Remote Monitor"}, {"uuid", uuid},
                     {"image-path", std::string {"remote-session/"} + std::string {*remote_session::synthetic_artwork_filename(control)}}};
@@ -2611,9 +2140,6 @@ namespace confighttp {
     nlohmann::json named_certs = nvhttp::get_all_clients();
     nlohmann::json output_tree;
     output_tree["named_certs"] = named_certs;
-#ifdef _WIN32
-    output_tree["platform"] = "windows";
-#endif
     output_tree["status"] = true;
     output_tree["platform"] = SUNSHINE_PLATFORM;
     // The list changes immediately after pair/unpair. Avoid serving an old empty
@@ -2623,7 +2149,6 @@ namespace confighttp {
 
   void refresh_remote_display_physical_baseline() {
     try {
-#ifdef __APPLE__
       auto baseline = platf::macos_virtual_display::remote_baseline();
       std::vector<remote_display_topology::node_t> nodes;
       for (auto &node : baseline) {
@@ -2632,58 +2157,6 @@ namespace confighttp {
         }
       }
       remote_display_topology::instance().refresh_idle_physical_baseline(std::move(nodes));
-#else
-#ifdef _WIN32
-      // An inventory read must not replace a live stream's captured baseline.
-      if (remote_display_topology::instance().managed_client_identity_count() != 0) {
-        return;
-      }
-#endif
-      const auto devices = nlohmann::json::parse(display_helper_integration::enumerate_devices_json(display_device::DeviceEnumerationDetail::Full));
-      if (!devices.is_array()) return;
-      std::vector<remote_display_topology::node_t> nodes;
-      for (const auto &device : devices) {
-        const auto id = device.value("device_id", "");
-        const auto label = device.value("friendly_name", device.value("display_name", id));
-        if (id.empty()) continue;
-#ifdef __linux__
-        if (platf::linux_private_display::is_private_output(id)) continue;
-#else
-        if (boost::algorithm::icontains(label, "virtual display")) continue;
-#endif
-        remote_display_topology::node_t node;
-        node.id = id;
-        node.label = label;
-        node.physical = true;
-        const auto info = device.value("info", nlohmann::json::object());
-#ifdef _WIN32
-        if (!info.is_object() || !info.value("active", true)) {
-          continue;
-        }
-#endif
-        node.active = info.value("active", true);
-        node.primary = info.value("primary", false);
-#ifdef _WIN32
-        // The coordinator may later apply this baseline. A missing origin
-        // must never silently become (0,0) for a second physical monitor.
-        if (!info.contains("origin_point") || !info["origin_point"].is_object() || !info["origin_point"].contains("x") || !info["origin_point"].contains("y") || !info["origin_point"]["x"].is_number_integer() || !info["origin_point"]["y"].is_number_integer()) {
-          continue;
-        }
-        node.device_id = id;
-        node.preexisting = true;
-        node.x = info["origin_point"]["x"].get<int>();
-        node.y = info["origin_point"]["y"].get<int>();
-        if (info.contains("resolution") && info["resolution"].is_object()) {
-          node.configured_mode.width = info["resolution"].value("width", node.configured_mode.width);
-          node.configured_mode.height = info["resolution"].value("height", node.configured_mode.height);
-        }
-#endif
-        nodes.push_back(std::move(node));
-      }
-      // Recheck ownership under the coordinator lock: a stream may have started
-      // while the Devices page was enumerating displays.
-      remote_display_topology::instance().refresh_idle_physical_baseline(std::move(nodes));
-#endif
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "Remote display layout could not refresh physical monitor baseline: " << e.what();
     }
@@ -2714,9 +2187,7 @@ namespace confighttp {
         bad_request(response, request, error);
         return;
       }
-#ifdef __APPLE__
       (void) platf::macos_virtual_display::apply_saved_placement();
-#endif
       const auto clients = nvhttp::get_all_clients();
       std::vector<nlohmann::json> client_nodes;
       for (const auto &client : clients) client_nodes.push_back(client);
@@ -2728,34 +2199,6 @@ namespace confighttp {
       bad_request(response, request, e.what());
     }
   }
-
-#ifdef _WIN32
-  static std::optional<uint64_t> file_creation_time_ms(const std::filesystem::path &path) {
-    WIN32_FILE_ATTRIBUTE_DATA data {};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
-      return std::nullopt;
-    }
-    ULARGE_INTEGER t {};
-    t.LowPart = data.ftCreationTime.dwLowDateTime;
-    t.HighPart = data.ftCreationTime.dwHighDateTime;
-
-    // FILETIME is in 100ns units since 1601-01-01.
-    constexpr uint64_t kEpochDiff100ns = 116444736000000000ULL;  // 1970-01-01 - 1601-01-01
-    if (t.QuadPart < kEpochDiff100ns) {
-      return std::nullopt;
-    }
-    return (t.QuadPart - kEpochDiff100ns) / 10000ULL;
-  }
-
-  static std::filesystem::path windows_color_profile_dir() {
-    wchar_t system_root[MAX_PATH] = {};
-    if (GetSystemWindowsDirectoryW(system_root, _countof(system_root)) == 0) {
-      return std::filesystem::path(L"C:\\Windows\\System32\\spool\\drivers\\color");
-    }
-    std::filesystem::path root(system_root);
-    return root / L"System32" / L"spool" / L"drivers" / L"color";
-  }
-#endif
 
   /**
    * @brief Get a list of available HDR color profiles (Windows only).
@@ -2773,64 +2216,9 @@ namespace confighttp {
     output_tree["status"] = true;
     nlohmann::json profiles = nlohmann::json::array();
 
-#ifdef _WIN32
-    try {
-      const auto dir = windows_color_profile_dir();
-
-      struct entry_t {
-        std::string filename;
-        uint64_t added_ms;
-      };
-
-      std::vector<entry_t> entries;
-      for (const auto &entry : std::filesystem::directory_iterator(dir)) {
-        std::error_code ec;
-        if (!entry.is_regular_file(ec)) {
-          continue;
-        }
-
-        auto ext = entry.path().extension().wstring();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) {
-          return static_cast<wchar_t>(std::towlower(ch));
-        });
-        if (ext != L".icm" && ext != L".icc") {
-          continue;
-        }
-
-        const auto filename_utf8 = platf::to_utf8(entry.path().filename().wstring());
-        const auto added_ms = file_creation_time_ms(entry.path()).value_or(0);
-        entries.push_back({filename_utf8, added_ms});
-      }
-
-      std::sort(entries.begin(), entries.end(), [](const entry_t &a, const entry_t &b) {
-        if (a.added_ms != b.added_ms) {
-          return a.added_ms > b.added_ms;
-        }
-        return a.filename < b.filename;
-      });
-
-      for (const auto &e : entries) {
-        nlohmann::json node;
-        node["filename"] = e.filename;
-        node["added_ms"] = e.added_ms;
-        profiles.push_back(std::move(node));
-      }
-    } catch (const std::exception &e) {
-      output_tree["status"] = false;
-      output_tree["error"] = e.what();
-    } catch (...) {
-      output_tree["status"] = false;
-      output_tree["error"] = "unknown error";
-    }
-#endif
-
     output_tree["profiles"] = std::move(profiles);
     send_response(response, output_tree);
   }
-
-#ifdef _WIN32
-  // removed unused forward declaration for default_playnite_ext_dir()
-#endif
 
   /**
    * @brief Update stored settings for a paired client.
@@ -2960,9 +2348,6 @@ namespace confighttp {
           std::unordered_map<std::string, std::string> overrides;
           for (const auto &item : input_tree["config_overrides"].items()) {
             std::string key = item.key();
-            if (key == "nvenc_force_split_encode") {
-              key = "nvenc_split_encode";
-            }
             const auto &val = item.value();
             if (key.empty() || val.is_null()) {
               continue;
@@ -2999,7 +2384,6 @@ namespace confighttp {
         prefer_10bit_sdr
       );
       std::optional<int> live_macos_client_scale;
-#ifdef __APPLE__
       if (config_overrides.has_value()) {
         if (const auto it = config_overrides->find("dd_virtual_display_scale"); it != config_overrides->end()) {
           try {
@@ -3009,7 +2393,6 @@ namespace confighttp {
           live_macos_client_scale = config::video.dd.virtual_display_scale_percent;
         }
       }
-#endif
       if (config_overrides.has_value() || hdr_profile.has_value() || input_tree.contains("requested_resolution_only")) {
         updated = nvhttp::update_device_info(
           uuid,
@@ -3027,7 +2410,6 @@ namespace confighttp {
         )
                   && updated;
       }
-#ifdef __APPLE__
       if (updated && live_macos_client_scale.has_value()) {
         const auto active_sessions = stream::get_all_session_info();
         const bool is_streaming = std::any_of(active_sessions.begin(), active_sessions.end(), [&](const auto &info) {
@@ -3037,7 +2419,6 @@ namespace confighttp {
           platf::macos_virtual_display::apply_scale_percent(*live_macos_client_scale);
         }
       }
-#endif
       if (input_tree.contains("allow_sleep")) {
         output_tree["allow_sleep_updated"] = nvhttp::set_client_sleep_allowed(uuid, input_tree["allow_sleep"].get<bool>());
         updated = output_tree["allow_sleep_updated"].get<bool>() && updated;
@@ -3126,9 +2507,6 @@ namespace confighttp {
     output_tree["status"] = true;
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
-#ifdef _WIN32
-    output_tree["vdisplayStatus"] = static_cast<int>(proc::vDisplayDriverStatus.load(std::memory_order_acquire));
-#endif
     auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
     for (auto &[name, value] : vars) {
       output_tree[name] = value;
@@ -3227,60 +2605,6 @@ namespace confighttp {
     // Build/release date provided by CMake (ISO 8601 when available)
     output_tree["release_date"] = PROJECT_RELEASE_DATE;
     output_tree["providers"]["steam"] = true;
-#if defined(__linux__)
-    output_tree["providers"]["lutris"] = true;
-    output_tree["providers"]["mangohud"] = true;
-    const char *session_role = std::getenv("SUNSHINE_ENHANCED_SESSION_ROLE");
-    // Read PCI identity without probing encoders or touching the active compositor.
-    bool has_nvidia = false, has_amd = false, has_intel = false;
-    std::error_code gpu_error;
-    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/drm", gpu_error)) {
-      if (entry.path().filename().string().rfind("renderD", 0) != 0) continue;
-      std::ifstream vendor_file(entry.path() / "device/vendor");
-      unsigned vendor = 0;
-      if (!(vendor_file >> std::hex >> vendor)) continue;
-      has_nvidia |= vendor == 0x10de;
-      has_amd |= vendor == 0x1002 || vendor == 0x1022;
-      has_intel |= vendor == 0x8086;
-    }
-    output_tree["has_nvidia_gpu"] = has_nvidia;
-    output_tree["has_amd_gpu"] = has_amd;
-    output_tree["has_intel_gpu"] = has_intel;
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-    output_tree["rtx_hdr_supported"] = has_nvidia;
-#else
-    output_tree["rtx_hdr_supported"] = false;
-#endif
-    const std::string role = session_role ? session_role : "unknown";
-    output_tree["linux"] = {{"session_role", role == "desktop" || role == "greeter" ? role : "unknown"}};
-    const char *machine_host = std::getenv("SUNSHINE_ENHANCED_MACHINE_HOST");
-    // The machine service forces the tray off outside the desktop session.
-    // Keep its launch policy separate from the saved user preference.
-    output_tree["linux"]["machine_host"] = machine_host && machine_host[0] == '1' && machine_host[1] == '\0';
-    const bool managed_active = platf::linux_capture_status::managed_event_capture_active();
-    output_tree["capture_status"] = {
-      {"configured_backend", config::video.capture},
-      {"observed_backend", managed_active ? "kms" : "unknown"},
-      {"managed_event_driven", managed_active},
-      {"virtual_display_configured", config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled},
-    };
-    const auto display_capabilities = platf::linux_display::backend().capabilities();
-    const bool virtual_capable = display_capabilities.independent_outputs;
-    const bool virtual_ready = display_capabilities.independent_outputs_ready;
-    output_tree["virtual_display"] = {
-      {"capable", virtual_capable},
-      {"ready", virtual_ready},
-      {"reason", virtual_ready ? "" : virtual_capable ? "session_or_output_unavailable" : "driver_or_outputs_unavailable"},
-      {"backend", display_capabilities.backend_name},
-      {"modes", {"per_client", "shared"}},
-      {"layouts", {"exclusive", "extended", "extended_primary", "extended_isolated", "extended_primary_isolated"}},
-      {"display_enumeration", true},
-      {"dynamic_modes", true},
-      {"hdr", "per_output"},
-      {"scale", true},
-      {"reset_persistence", true},
-    };
-#endif
 
     // UI status reads must never start a capture or probe an encoder.
     bool probe_complete = false;
@@ -3291,116 +2615,6 @@ namespace confighttp {
       {"hevc", probe_complete && encoder_caps.hevc_mode >= 2},
       {"av1", probe_complete && encoder_caps.av1_mode >= 2},
     };
-#if defined(_WIN32)
-    output_tree["providers"]["playnite_toggle"] = true;
-    const auto driver_snapshot = proc::vDisplayDriverStatusSnapshot();
-    const auto driver_status = driver_snapshot.status;
-    const auto active_driver = driver_snapshot.selection;
-    const auto driver_status_name = [](const VDISPLAY::DRIVER_STATUS status) {
-      switch (status) {
-        case VDISPLAY::DRIVER_STATUS::OK:
-          return "ready";
-        case VDISPLAY::DRIVER_STATUS::FAILED:
-          return "failed";
-        case VDISPLAY::DRIVER_STATUS::VERSION_INCOMPATIBLE:
-          return "version_incompatible";
-        case VDISPLAY::DRIVER_STATUS::WATCHDOG_FAILED:
-          return "watchdog_failed";
-        case VDISPLAY::DRIVER_STATUS::UNKNOWN:
-        default:
-          return "unknown";
-      }
-    };
-    const auto driver_selection_name = [](const VDISPLAY::DRIVER_SELECTION selection) -> const char * {
-      switch (selection) {
-        case VDISPLAY::DRIVER_SELECTION::VIBESHINE:
-          return "vibeshine";
-        case VDISPLAY::DRIVER_SELECTION::SUDOVDA:
-          return "sudovda";
-        case VDISPLAY::DRIVER_SELECTION::UNKNOWN:
-        default:
-          return nullptr;
-      }
-    };
-    const auto configured_driver = config::video.dd.use_sunshine_virtual_display_driver
-                                     ? "vibeshine"
-                                     : "sudovda";
-    nlohmann::json driver_metadata = {
-      {"configured", configured_driver},
-      {"status", driver_status_name(driver_status)},
-      {"status_code", static_cast<int>(driver_status)},
-    };
-    if (const auto active_name = driver_selection_name(active_driver)) {
-      driver_metadata["active"] = active_name;
-    } else {
-      driver_metadata["active"] = nullptr;
-    }
-    output_tree["virtual_display_driver"] = std::move(driver_metadata);
-    try {
-      const auto gpus = platf::enumerate_gpus();
-      if (!gpus.empty()) {
-        nlohmann::json gpu_array = nlohmann::json::array();
-        bool has_nvidia = false;
-        bool has_amd = false;
-        bool has_intel = false;
-
-        for (const auto &gpu : gpus) {
-          nlohmann::json gpu_entry;
-          gpu_entry["description"] = gpu.description;
-          gpu_entry["pnp_id"] = gpu.pnp_id;
-          gpu_entry["vendor_id"] = gpu.vendor_id;
-          gpu_entry["device_id"] = gpu.device_id;
-          gpu_entry["dedicated_video_memory"] = gpu.dedicated_video_memory;
-          gpu_array.push_back(std::move(gpu_entry));
-
-          switch (gpu.vendor_id) {
-            case 0x10DE:  // NVIDIA
-              has_nvidia = true;
-              break;
-            case 0x1002:  // AMD/ATI
-            case 0x1022:  // AMD alternative PCI vendor ID (APUs)
-              has_amd = true;
-              break;
-            case 0x8086:  // Intel
-              has_intel = true;
-              break;
-            default:
-              break;
-          }
-        }
-
-        output_tree["gpus"] = std::move(gpu_array);
-        output_tree["has_nvidia_gpu"] = has_nvidia;
-        output_tree["has_amd_gpu"] = has_amd;
-        output_tree["has_intel_gpu"] = has_intel;
-      }
-
-      const auto version = platf::query_windows_version();
-      if (!version.display_version.empty()) {
-        output_tree["windows_display_version"] = version.display_version;
-      }
-      if (!version.release_id.empty()) {
-        output_tree["windows_release_id"] = version.release_id;
-      }
-      if (!version.product_name.empty()) {
-        output_tree["windows_product_name"] = version.product_name;
-      }
-      if (!version.current_build.empty()) {
-        output_tree["windows_current_build"] = version.current_build;
-      }
-      if (version.build_number.has_value()) {
-        output_tree["windows_build_number"] = version.build_number.value();
-      }
-      if (version.major_version.has_value()) {
-        output_tree["windows_major_version"] = version.major_version.value();
-      }
-      if (version.minor_version.has_value()) {
-        output_tree["windows_minor_version"] = version.minor_version.value();
-      }
-    } catch (...) {
-      // Non-fatal; keep metadata response minimal if enumeration fails.
-    }
-#endif
     send_response(response, output_tree);
   }
 
@@ -3421,23 +2635,9 @@ namespace confighttp {
   }
 
   void persist_config(const std::string &contents, [[maybe_unused]] bool reconcile_vulkan_hdr_layer) {
-#ifdef _WIN32
-    const bool should_register = reconcile_vulkan_hdr_layer && config::vulkan_hdr_layer_preference(contents);
-    // Apply an opt-out before publishing it. On failure, the caller can retry
-    // without a saved "off" setting that still permits the DLL to load.
-    if (reconcile_vulkan_hdr_layer && !should_register && !platf::set_vulkan_hdr_layer_enabled(false)) {
-      throw std::runtime_error("Could not disable the Vulkan HDR layer in Windows. Run Sunshine Enhanced as a service or as administrator and try again.");
-    }
-#endif
     if (file_handler::write_file(config::sunshine.config_file.c_str(), contents) != 0) {
       throw std::runtime_error("Could not save the configuration file.");
     }
-#ifdef _WIN32
-    // Apply an opt-in only after it has been saved.
-    if (should_register && !platf::set_vulkan_hdr_layer_enabled(true)) {
-      BOOST_LOG(warning) << "The Vulkan HDR layer is enabled but its Windows registration could not be applied.";
-    }
-#endif
   }
 
   /**
@@ -3482,14 +2682,7 @@ namespace confighttp {
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
       {
-#ifdef _WIN32
-        const std::lock_guard lock {config_write_mutex};
-        const bool reconcile_vulkan_hdr_layer =
-          input_tree.contains("vulkan_hdr_layer") ||
-          (read_vulkan_hdr_layer_preference() != config::vulkan_hdr_layer_preference(config_stream.str()));
-#else
         constexpr bool reconcile_vulkan_hdr_layer = false;
-#endif
         persist_config(config_stream.str(), reconcile_vulkan_hdr_layer);
       }
 
@@ -3562,9 +2755,6 @@ namespace confighttp {
       }
       normalize_adapter_config_patch(patch_tree);
 
-#ifdef _WIN32
-      std::unique_lock vulkan_lock {config_write_mutex};
-#endif
       // Load existing config into a map
       std::unordered_map<std::string, std::string> current = config::parse_config(
         file_handler::read_file(config::sunshine.config_file.c_str())
@@ -3601,9 +2791,6 @@ namespace confighttp {
         config_stream << kv.first << " = " << kv.second << std::endl;
       }
       persist_config(config_stream.str(), patch_tree.contains("vulkan_hdr_layer"));
-#ifdef _WIN32
-      vulkan_lock.unlock();
-#endif
 
       // Detect restart-required keys
       static const std::set<std::string> restart_required_keys = {
@@ -3733,7 +2920,6 @@ namespace confighttp {
     send_response(response, host_info_to_json(host_stats::info()));
   }
 
-#ifdef __APPLE__
   /**
    * @brief Report the macOS privacy permissions needed by the streaming service.
    * @param response The HTTP response object.
@@ -3756,7 +2942,6 @@ namespace confighttp {
     output_tree["local_network"] = platf::macos_permissions::to_string(snap.local_network);
     send_response(response, output_tree, "no-store");
   }
-#endif
 
 
   void listRTSPSessions(resp_https_t response, req_https_t request) {
@@ -3899,7 +3084,6 @@ namespace confighttp {
     }
 
     nlohmann::json output;
-#ifndef SUNSHINE_ENABLE_WEBRTC
     output["enabled"] = false;
     output["availability"] = {
       {"state", "disabled"},
@@ -3907,54 +3091,6 @@ namespace confighttp {
     };
     send_response(response, output);
     return;
-#else
-    const auto capabilities = nvhttp::get_web_stream_capabilities();
-    constexpr int kMaxWebRtcDimension = 16384;
-    constexpr int kMaxWebRtcFps = 1000;
-    constexpr int kAbsoluteMaxWebRtcBitrateKbps = 500000;
-    const int max_bitrate_kbps = config::video.max_bitrate > 0 ?
-                                      std::min(config::video.max_bitrate, kAbsoluteMaxWebRtcBitrateKbps) :
-                                      kAbsoluteMaxWebRtcBitrateKbps;
-
-    bool hdr_policy_allows = true;
-    std::string_view hdr_policy = "automatic";
-#ifdef _WIN32
-    using hdr_request_override_e = config::video_t::dd_t::hdr_request_override_e;
-    switch (config::video.dd.hdr_request_override) {
-      case hdr_request_override_e::force_on:
-        hdr_policy = "force_on";
-        break;
-      case hdr_request_override_e::force_off:
-        hdr_policy = "force_off";
-        hdr_policy_allows = false;
-        break;
-      case hdr_request_override_e::automatic:
-        break;
-    }
-#endif
-
-    output["enabled"] = true;
-    output["availability"] = {
-      {"state", capabilities.probe_complete ? "ready" : "unverified"},
-      {"reason", capabilities.probe_complete ? "" : "The selected capture adapter has not reported a usable encoder."},
-    };
-    output["codecs"] = {
-      {"h264", {{"supported", capabilities.h264}, {"hdr", false}}},
-      {"hevc", {{"supported", capabilities.hevc}, {"hdr", capabilities.hevc_hdr}}},
-      {"av1", {{"supported", capabilities.av1}, {"hdr", capabilities.av1_hdr}}},
-    };
-    output["hdr_policy_allows"] = hdr_policy_allows;
-    output["hdr_policy"] = std::string {hdr_policy};
-    output["limits"] = {
-      {"min_dimension", 64},
-      {"max_dimension", kMaxWebRtcDimension},
-      {"min_fps", 1},
-      {"max_fps", kMaxWebRtcFps},
-      {"min_bitrate_kbps", 0},
-      {"max_bitrate_kbps", max_bitrate_kbps},
-    };
-    send_response(response, output);
-#endif
   }
 
   void createWebRTCSession(resp_https_t response, req_https_t request) {
@@ -3962,10 +3098,8 @@ namespace confighttp {
       return;
     }
 
-#ifndef SUNSHINE_ENABLE_WEBRTC
     service_unavailable(response, "WebRTC support is disabled in this build");
     return;
-#endif
 
     BOOST_LOG(debug) << "WebRTC: create session request received";
 
@@ -4107,12 +3241,6 @@ namespace confighttp {
           }
         }
         if (options.hdr.value_or(false)) {
-#ifdef _WIN32
-          if (config::video.dd.hdr_request_override == config::video_t::dd_t::hdr_request_override_e::force_off) {
-            bad_request(response, request, "HDR is disabled by the host display policy");
-            return;
-          }
-#endif
           if (!options.encoded) {
             bad_request(response, request, "HDR requires encoded video for WebRTC sessions");
             return;
@@ -4122,13 +3250,6 @@ namespace confighttp {
             return;
           }
         }
-#ifdef _WIN32
-        if (config::video.dd.hdr_request_override == config::video_t::dd_t::hdr_request_override_e::force_on &&
-            (!options.codec || (*options.codec != "hevc" && *options.codec != "av1"))) {
-          bad_request(response, request, "The host HDR display policy requires HEVC or AV1 video encoding");
-          return;
-        }
-#endif
 
         constexpr int kMinWebRtcDimension = 64;
         constexpr int kMaxWebRtcDimension = 16384;
@@ -4163,26 +3284,7 @@ namespace confighttp {
 
     BOOST_LOG(debug) << "WebRTC: creating session";
     std::optional<std::string> capture_start_error;
-#ifdef _WIN32
-    {
-      // Publish the cleanup tail before capture startup mutates any display or
-      // runtime configuration. The lifecycle gate below then closes the gap
-      // between the failed start releasing its gate and direct VDD cleanup.
-      stream::session::cleanup_reservation_t cleanup_reservation;
-      capture_start_error = webrtc_stream::ensure_capture_started(options);
-      if (capture_start_error) {
-        std::unique_lock<std::mutex> lifecycle_lock(nvhttp::stream_lifecycle_mutex());
-        if (!stream::session::has_shared_runtime_owner()) {
-          (void) platf::virtual_display_cleanup::run(
-            "webrtc_session_start_failed",
-            config::video.dd.config_revert_on_disconnect
-          );
-        }
-      }
-    }
-#else
     capture_start_error = webrtc_stream::ensure_capture_started(options);
-#endif
     if (capture_start_error) {
       bad_request(response, request, capture_start_error->c_str());
       return;
@@ -4696,19 +3798,6 @@ namespace confighttp {
       }
 
       bool converted = false;
-#ifdef _WIN32
-      {
-        // Convert using WIC helper; falls back to copying if already PNG
-        std::wstring src_w(src_tmp.begin(), src_tmp.end());
-        std::wstring dst_w(dest_png.begin(), dest_png.end());
-        converted = platf::img::convert_to_png_96dpi(src_w, dst_w);
-        if (!converted && file_is_png(src_tmp)) {
-          std::error_code ec {};
-          std::filesystem::copy_file(src_tmp, dest_png, std::filesystem::copy_options::overwrite_existing, ec);
-          converted = !ec.operator bool();
-        }
-      }
-#else
       // Non-Windows: we canâ€™t transcode here; accept only already-PNG data
       if (file_is_png(src_tmp)) {
         std::error_code ec {};
@@ -4729,7 +3818,6 @@ namespace confighttp {
         bad_request(response, request, "Cover must be PNG on this platform");
         return;
       }
-#endif
 
       // Cleanup temp source file when possible
       if (!src_tmp.empty()) {
@@ -4793,7 +3881,6 @@ namespace confighttp {
     }
   }
 
-#ifndef _WIN32
   void downloadLogs(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) {
       return;
@@ -4856,7 +3943,6 @@ namespace confighttp {
       bad_request(response, request, e.what());
     }
   }
-#endif
 
   /**
    * @brief Get the logs from the log file.
@@ -4893,12 +3979,6 @@ namespace confighttp {
       read_sunshine_log(content);
       handled = true;
     }
-#ifdef _WIN32
-    else if (is_helper_log_source(source)) {
-      handled = true;
-      read_helper_log(source, content);
-    }
-#endif
     if (!handled) {
       read_sunshine_log(content);
     }
@@ -4938,18 +4018,11 @@ namespace confighttp {
 
     SimpleWeb::CaseInsensitiveMultimap headers;
     std::string contentType = "text/plain";
-#ifdef _WIN32
-    contentType += "; charset=";
-    contentType += currentCodePageToCharset();
-#endif
     headers.emplace("Content-Type", contentType);
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     response->write(success_ok, content, headers);
   }
-
-#ifdef _WIN32
-#endif
 
   /**
    * @brief Update existing credentials.
@@ -5123,752 +4196,9 @@ namespace confighttp {
     print_req(request);
 
     nlohmann::json output_tree;
-#ifdef _WIN32
-    if (!display_helper_integration::maintenance_available()) {
-      output_tree["status"] = false;
-      output_tree["error"] = "Display maintenance requires display automation or an active virtual display.";
-      send_response(response, output_tree);
-      return;
-    }
-#endif
     output_tree["status"] = display_helper_integration::reset_persistence();
     send_response(response, output_tree);
   }
-
-#if defined(_WIN32) || defined(__linux__)
-  /**
-   * @brief Terminate all managed virtual displays, overriding active ownership.
-   * @api_examples{/api/display/terminate_virtual| POST| {"status":true}}
-   */
-  void postTerminateVirtualDisplay(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-
-    nlohmann::json out;
-#ifdef _WIN32
-    const auto result = platf::virtual_display_cleanup::terminate_all("maintenance_api");
-    out["status"] = result.virtual_displays_removed;
-    out["driver_watchdog_stopped"] = true;
-    out["recovery_disengaged"] = true;
-    out["virtual_displays_removed"] = result.virtual_displays_removed;
-    out["restore_dispatched"] = result.helper_revert_dispatched;
-    out["database_restore_applied"] = result.database_restore_applied;
-    out["physical_display_recovered"] = result.physical_display_recovered;
-    out["watchdogs_stopped"] = true;
-#else
-    const auto result = platf::linux_private_display::terminate_all();
-    out["status"] = result.virtual_displays_removed;
-    out["virtual_displays_removed"] = result.virtual_displays_removed;
-    out["topology_restored"] = result.topology_restored;
-    out["physical_display_recovered"] = result.physical_display_recovered;
-#endif
-    if (!result.virtual_displays_removed) {
-      out["error"] = "One or more managed virtual displays could not be removed.";
-    }
-    send_response(response, out, "no-store");
-  }
-#endif
-
-#ifdef _WIN32
-  /**
-   * @brief Export the current Windows display settings as a golden restore snapshot.
-   * @api_examples{/api/display/export_golden| POST| {"status":true}}
-   */
-  void postExportGoldenDisplay(resp_https_t response, req_https_t request) {
-    if (!validateContentType(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-    nlohmann::json out;
-    if (!display_helper_integration::maintenance_available()) {
-      out["status"] = false;
-      out["error"] = "Display maintenance requires display automation or an active virtual display.";
-      send_response(response, out);
-      return;
-    }
-    try {
-      const bool ok = display_helper_integration::export_golden_restore();
-      out["status"] = ok;
-    } catch (...) {
-      out["status"] = false;
-    }
-    send_response(response, out);
-  }
-#endif
-
-#ifdef _WIN32
-  // --- Golden snapshot helpers (Windows-only) ---
-  static bool file_exists_nofail(const std::filesystem::path &p) {
-    try {
-      std::error_code ec;
-      return std::filesystem::exists(p, ec);
-    } catch (...) {
-      return false;
-    }
-  }
-
-  // Return candidate paths where the helper writes the golden snapshot.
-  // We probe both the active user's Roaming/Local AppData and the current
-  // process's CSIDL paths, mirroring the log bundle collection logic.
-  static std::vector<std::filesystem::path> golden_snapshot_candidates() {
-    std::vector<std::filesystem::path> out;
-    auto add_if = [&](const std::filesystem::path &base) {
-      if (!base.empty()) {
-        out.emplace_back(base / L"Sunshine" / L"display_golden_restore.json");
-      }
-    };
-
-    try {
-      // Prefer the active user's known folders (impersonated) when available
-      try {
-        platf::dxgi::safe_token user_token;
-        user_token.reset(platf::dxgi::retrieve_users_token(false));
-        auto add_known = [&](REFKNOWNFOLDERID id) {
-          PWSTR baseW = nullptr;
-          if (SUCCEEDED(SHGetKnownFolderPath(id, 0, user_token.get(), &baseW)) && baseW) {
-            add_if(std::filesystem::path(baseW));
-            CoTaskMemFree(baseW);
-          }
-        };
-        add_known(FOLDERID_RoamingAppData);
-        add_known(FOLDERID_LocalAppData);
-      } catch (...) {
-        // ignore
-      }
-
-      // Also probe the current process's CSIDL APPDATA and LOCAL_APPDATA
-      auto add_csidl = [&](int csidl) {
-        wchar_t baseW[MAX_PATH] = {};
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, baseW))) {
-          add_if(std::filesystem::path(baseW));
-        }
-      };
-      add_csidl(CSIDL_APPDATA);
-      add_csidl(CSIDL_LOCAL_APPDATA);
-      add_csidl(CSIDL_COMMON_APPDATA);
-    } catch (...) {
-      // best-effort
-    }
-    return out;
-  }
-
-  static std::vector<std::filesystem::path> golden_snapshot_status_candidates() {
-    std::vector<std::filesystem::path> out;
-    for (const auto &snapshot : golden_snapshot_candidates()) {
-      const auto parent = snapshot.parent_path();
-      if (!parent.empty()) {
-        out.emplace_back(parent / L"display_golden_restore_status.json");
-      }
-    }
-    return out;
-  }
-
-  constexpr int kGoldenSnapshotLatestVersion = 2;
-
-  struct golden_current_mode_t {
-    unsigned int width {};
-    unsigned int height {};
-    double refresh_hz {};
-  };
-
-  struct golden_current_summary_t {
-    bool valid {false};
-    bool active_virtual_display {false};
-    std::set<std::string> devices;
-    std::unordered_map<std::string, golden_current_mode_t> modes;
-    std::unordered_map<std::string, bool> hdr;
-    std::unordered_map<std::string, std::pair<int, int>> origins;
-    std::string primary;
-  };
-
-  static std::string normalized_display_id(std::string id) {
-    id.erase(id.begin(), std::find_if(id.begin(), id.end(), [](unsigned char ch) {
-               return !std::isspace(ch);
-             }));
-    id.erase(std::find_if(id.rbegin(), id.rend(), [](unsigned char ch) {
-               return !std::isspace(ch);
-             }).base(),
-             id.end());
-    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    return id;
-  }
-
-  static bool contains_ci(const std::string &haystack, const std::string &needle) {
-    if (needle.empty()) {
-      return true;
-    }
-    if (haystack.size() < needle.size()) {
-      return false;
-    }
-    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
-      bool match = true;
-      for (size_t j = 0; j < needle.size(); ++j) {
-        if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
-            std::tolower(static_cast<unsigned char>(needle[j]))) {
-          match = false;
-          break;
-        }
-      }
-      if (match) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  static bool equals_ci(const std::string &lhs, const std::string &rhs) {
-    return lhs.size() == rhs.size() && contains_ci(lhs, rhs);
-  }
-
-  static bool is_virtual_display_device(const display_device::EnumeratedDevice &device) {
-    if (contains_ci(device.m_device_id, "SUDOVDA") ||
-        contains_ci(device.m_device_id, "SUDOMAKER") ||
-        contains_ci(device.m_display_name, "SUDOVDA") ||
-        contains_ci(device.m_display_name, "SUDOMAKER") ||
-        contains_ci(device.m_friendly_name, "SUDOVDA") ||
-        contains_ci(device.m_friendly_name, "SUDOMAKER")) {
-      return true;
-    }
-    if (equals_ci(device.m_friendly_name, "SudoMaker Virtual Display Adapter")) {
-      return true;
-    }
-    return device.m_edid && equals_ci(device.m_edid->m_manufacturer_id, "SMK");
-  }
-
-  static bool is_active_display_device(const display_device::EnumeratedDevice &device) {
-    return device.m_info.has_value() || !device.m_display_name.empty();
-  }
-
-  static std::optional<double> floating_to_double(const display_device::FloatingPoint &value) {
-    if (std::holds_alternative<double>(value)) {
-      return std::get<double>(value);
-    }
-    const auto &rat = std::get<display_device::Rational>(value);
-    if (rat.m_denominator == 0) {
-      return std::nullopt;
-    }
-    return static_cast<double>(rat.m_numerator) / static_cast<double>(rat.m_denominator);
-  }
-
-  static bool nearly_equal_refresh(double lhs, double rhs) {
-    if (!std::isfinite(lhs) || !std::isfinite(rhs)) {
-      return false;
-    }
-    const double diff = std::abs(lhs - rhs);
-    const double scale = std::max({1.0, std::abs(lhs), std::abs(rhs)});
-    return diff <= scale * 1e-4;
-  }
-
-  static std::optional<nlohmann::json> read_json_file_nofail(const std::filesystem::path &path) {
-    try {
-      std::ifstream file(path, std::ios::binary);
-      if (!file.is_open()) {
-        return std::nullopt;
-      }
-      auto parsed = nlohmann::json::parse(file, nullptr, false);
-      if (parsed.is_discarded() || !parsed.is_object()) {
-        return std::nullopt;
-      }
-      return parsed;
-    } catch (...) {
-      return std::nullopt;
-    }
-  }
-
-  struct golden_restore_status_t {
-    bool snapshot_out_of_date {false};
-    std::string reason;
-    std::string last_failure_reason;
-    size_t unresolved_restore_attempts {0};
-    size_t failure_threshold {0};
-    size_t failure_window_hours {0};
-    std::optional<long long> first_failure_unix_ms;
-    std::optional<long long> latest_failure_unix_ms;
-    std::optional<long long> updated_at_unix_ms;
-  };
-
-  static std::optional<golden_restore_status_t> read_golden_restore_status() {
-    for (const auto &p : golden_snapshot_status_candidates()) {
-      if (!file_exists_nofail(p)) {
-        continue;
-      }
-      auto root = read_json_file_nofail(p);
-      if (!root) {
-        continue;
-      }
-
-      golden_restore_status_t status;
-      status.snapshot_out_of_date = root->value("snapshot_out_of_date", false);
-      status.reason = root->value("reason", std::string {});
-      status.last_failure_reason = root->value("last_failure_reason", std::string {});
-      status.unresolved_restore_attempts = static_cast<size_t>(
-        root->value("unresolved_restore_attempts", root->value("consecutive_restore_failures", 0ull))
-      );
-      status.failure_threshold = static_cast<size_t>(root->value("failure_threshold", 0ull));
-      status.failure_window_hours = static_cast<size_t>(root->value("failure_window_hours", 0ull));
-      auto first_it = root->find("first_failure_unix_ms");
-      if (first_it != root->end() && first_it->is_number_integer()) {
-        status.first_failure_unix_ms = first_it->get<long long>();
-      }
-      auto latest_it = root->find("latest_failure_unix_ms");
-      if (latest_it != root->end() && latest_it->is_number_integer()) {
-        status.latest_failure_unix_ms = latest_it->get<long long>();
-      }
-      auto updated_it = root->find("updated_at_unix_ms");
-      if (updated_it != root->end() && updated_it->is_number_integer()) {
-        status.updated_at_unix_ms = updated_it->get<long long>();
-      }
-      return status;
-    }
-    return std::nullopt;
-  }
-
-  static std::optional<int> parse_snapshot_version(const nlohmann::json &root) {
-    auto it = root.find("snapshot_version");
-    if (it == root.end() || !it->is_number_integer()) {
-      return std::nullopt;
-    }
-    int version = it->get<int>();
-    if (version < 1) {
-      return std::nullopt;
-    }
-    return version;
-  }
-
-  static bool snapshot_has_layout_data(const nlohmann::json &root) {
-    auto it = root.find("layouts");
-    if (it == root.end() || !it->is_object()) {
-      return false;
-    }
-    for (auto entry = it->begin(); entry != it->end(); ++entry) {
-      if (!entry.key().empty()) {
-        if (entry->is_number_integer()) {
-          return true;
-        }
-        if (entry->is_object()) {
-          auto rotation = entry->find("rotation");
-          if (rotation != entry->end() && (rotation->is_number_integer() || rotation->is_string())) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
-
-  static std::set<std::string> snapshot_topology_devices(const nlohmann::json &root) {
-    std::set<std::string> ids;
-    auto topology = root.find("topology");
-    if (topology != root.end() && topology->is_array()) {
-      for (const auto &group : *topology) {
-        if (!group.is_array()) {
-          continue;
-        }
-        for (const auto &device : group) {
-          if (device.is_string()) {
-            auto id = normalized_display_id(device.get<std::string>());
-            if (!id.empty()) {
-              ids.insert(std::move(id));
-            }
-          }
-        }
-      }
-    }
-    if (ids.empty()) {
-      auto modes = root.find("modes");
-      if (modes != root.end() && modes->is_object()) {
-        for (auto it = modes->begin(); it != modes->end(); ++it) {
-          auto id = normalized_display_id(it.key());
-          if (!id.empty()) {
-            ids.insert(std::move(id));
-          }
-        }
-      }
-    }
-    return ids;
-  }
-
-  static std::unordered_map<std::string, golden_current_mode_t> snapshot_modes(const nlohmann::json &root) {
-    std::unordered_map<std::string, golden_current_mode_t> modes;
-    auto modes_it = root.find("modes");
-    if (modes_it == root.end() || !modes_it->is_object()) {
-      return modes;
-    }
-    for (auto it = modes_it->begin(); it != modes_it->end(); ++it) {
-      if (!it->is_object()) {
-        continue;
-      }
-      auto id = normalized_display_id(it.key());
-      const auto width = it->value("w", 0u);
-      const auto height = it->value("h", 0u);
-      const auto num = it->value("num", 0u);
-      const auto den = it->value("den", 0u);
-      if (id.empty() || width == 0 || height == 0 || den == 0) {
-        continue;
-      }
-      modes.emplace(std::move(id), golden_current_mode_t {
-                                      .width = width,
-                                      .height = height,
-                                      .refresh_hz = static_cast<double>(num) / static_cast<double>(den),
-                                    });
-    }
-    return modes;
-  }
-
-  static std::unordered_map<std::string, bool> snapshot_hdr_states(const nlohmann::json &root) {
-    std::unordered_map<std::string, bool> states;
-    auto hdr_it = root.find("hdr");
-    if (hdr_it == root.end() || !hdr_it->is_object()) {
-      return states;
-    }
-    for (auto it = hdr_it->begin(); it != hdr_it->end(); ++it) {
-      if (!it->is_string()) {
-        continue;
-      }
-      auto id = normalized_display_id(it.key());
-      auto value = boost::algorithm::to_lower_copy(it->get<std::string>());
-      if (id.empty() || (value != "on" && value != "off")) {
-        continue;
-      }
-      states.emplace(std::move(id), value == "on");
-    }
-    return states;
-  }
-
-  static std::unordered_map<std::string, std::pair<int, int>> snapshot_origins(const nlohmann::json &root) {
-    std::unordered_map<std::string, std::pair<int, int>> origins;
-    auto origins_it = root.find("origins");
-    if (origins_it == root.end() || !origins_it->is_object()) {
-      return origins;
-    }
-    for (auto it = origins_it->begin(); it != origins_it->end(); ++it) {
-      if (!it->is_object()) {
-        continue;
-      }
-      auto id = normalized_display_id(it.key());
-      if (id.empty()) {
-        continue;
-      }
-      origins.emplace(std::move(id), std::make_pair(it->value("x", 0), it->value("y", 0)));
-    }
-    return origins;
-  }
-
-  static golden_current_summary_t current_golden_comparison_summary() {
-    golden_current_summary_t summary;
-    const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Full);
-    if (!devices) {
-      return summary;
-    }
-
-    std::set<std::string> exclusions;
-    for (auto id : config::video.dd.snapshot_exclude_devices) {
-      id = normalized_display_id(std::move(id));
-      if (!id.empty()) {
-        exclusions.insert(std::move(id));
-      }
-    }
-
-    for (const auto &device : *devices) {
-      if (is_virtual_display_device(device)) {
-        if (is_active_display_device(device)) {
-          summary.active_virtual_display = true;
-        }
-        continue;
-      }
-      if (!device.m_info || device.m_display_name.empty()) {
-        continue;
-      }
-
-      auto id = normalized_display_id(device.m_device_id.empty() ? device.m_display_name : device.m_device_id);
-      if (id.empty() || exclusions.contains(id)) {
-        continue;
-      }
-
-      summary.devices.insert(id);
-      if (auto refresh = floating_to_double(device.m_info->m_refresh_rate)) {
-        summary.modes[id] = golden_current_mode_t {
-          .width = device.m_info->m_resolution.m_width,
-          .height = device.m_info->m_resolution.m_height,
-          .refresh_hz = *refresh,
-        };
-      }
-      if (device.m_info->m_hdr_state) {
-        summary.hdr[id] = *device.m_info->m_hdr_state == display_device::HdrState::Enabled;
-      }
-      summary.origins[id] = std::make_pair(device.m_info->m_origin_point.m_x, device.m_info->m_origin_point.m_y);
-      if (device.m_info->m_primary) {
-        summary.primary = id;
-      }
-    }
-
-    summary.valid = !summary.devices.empty();
-    return summary;
-  }
-
-  static std::optional<std::string> snapshot_current_mismatch_reason(const nlohmann::json &root) {
-    const auto current = current_golden_comparison_summary();
-    if (current.active_virtual_display) {
-      return std::nullopt;
-    }
-    if (!current.valid) {
-      return std::nullopt;
-    }
-
-    const auto snapshot_devices = snapshot_topology_devices(root);
-    if (snapshot_devices.empty()) {
-      return "invalid_snapshot";
-    }
-    if (snapshot_devices != current.devices) {
-      return "display_set_changed";
-    }
-
-    const auto modes = snapshot_modes(root);
-    for (const auto &[id, mode] : modes) {
-      auto current_mode = current.modes.find(id);
-      if (current_mode == current.modes.end()) {
-        continue;
-      }
-      if (mode.width != current_mode->second.width ||
-          mode.height != current_mode->second.height ||
-          !nearly_equal_refresh(mode.refresh_hz, current_mode->second.refresh_hz)) {
-        return "display_mode_changed";
-      }
-    }
-
-    const auto hdr_states = snapshot_hdr_states(root);
-    for (const auto &[id, hdr] : hdr_states) {
-      auto current_hdr = current.hdr.find(id);
-      if (current_hdr != current.hdr.end() && hdr != current_hdr->second) {
-        return "hdr_changed";
-      }
-    }
-
-    auto primary_it = root.find("primary");
-    if (primary_it != root.end() && primary_it->is_string()) {
-      const auto primary = normalized_display_id(primary_it->get<std::string>());
-      if (!primary.empty() && !current.primary.empty() && primary != current.primary) {
-        return "primary_changed";
-      }
-    }
-
-    const auto origins = snapshot_origins(root);
-    for (const auto &[id, origin] : origins) {
-      auto current_origin = current.origins.find(id);
-      if (current_origin != current.origins.end() && origin != current_origin->second) {
-        return "layout_changed";
-      }
-    }
-
-    return "";
-  }
-
-  void getGoldenStatus(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-    nlohmann::json out;
-    bool exists = false;
-    std::optional<int> snapshot_version;
-    bool has_layout = false;
-    bool needs_layout_upgrade = false;
-    bool out_of_date = false;
-    bool comparison_available = false;
-    std::string out_of_date_reason;
-    std::string current_mismatch_reason;
-    std::optional<golden_restore_status_t> restore_status;
-    try {
-      const auto query = request->parse_query_string();
-      const auto compare_current_it = query.find("compare_current");
-      const bool compare_current = compare_current_it != query.end() &&
-                                   (boost::iequals(compare_current_it->second, "1") ||
-                                    boost::iequals(compare_current_it->second, "true") ||
-                                    boost::iequals(compare_current_it->second, "yes"));
-
-      for (const auto &p : golden_snapshot_candidates()) {
-        if (file_exists_nofail(p)) {
-          exists = true;
-          if (auto root = read_json_file_nofail(p)) {
-            snapshot_version = parse_snapshot_version(*root);
-            has_layout = snapshot_has_layout_data(*root);
-            const bool latest_schema = snapshot_version && *snapshot_version >= kGoldenSnapshotLatestVersion;
-            needs_layout_upgrade = !latest_schema || !has_layout;
-            out_of_date = needs_layout_upgrade;
-            if (needs_layout_upgrade) {
-              out_of_date_reason = "schema_upgrade_required";
-            }
-            // A current-topology comparison walks QDC_ALL_PATHS. On a system
-            // with stale CCD paths, doing that for every ordinary Settings
-            // status refresh can monopolize the single HTTPS I/O thread. It
-            // is diagnostic-only, so retain it behind an explicit request.
-            if (compare_current && !has_active_stream_sessions()) {
-              if (auto mismatch = snapshot_current_mismatch_reason(*root)) {
-                comparison_available = true;
-                if (!mismatch->empty()) {
-                  current_mismatch_reason = *mismatch;
-                }
-              }
-            }
-          } else {
-            needs_layout_upgrade = true;
-            out_of_date = true;
-            out_of_date_reason = "unreadable_snapshot";
-          }
-          break;
-        }
-      }
-      if (exists) {
-        restore_status = read_golden_restore_status();
-        if (restore_status) {
-          bool restore_status_out_of_date = restore_status->snapshot_out_of_date;
-          if (!restore_status_out_of_date &&
-              restore_status->failure_threshold > 0 &&
-              restore_status->failure_window_hours > 0 &&
-              restore_status->unresolved_restore_attempts >= restore_status->failure_threshold &&
-              restore_status->first_failure_unix_ms) {
-            const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::system_clock::now().time_since_epoch()
-            )
-                                  .count();
-            const auto window_ms = static_cast<long long>(restore_status->failure_window_hours) * 60LL * 60LL * 1000LL;
-            restore_status_out_of_date = now_ms >= *restore_status->first_failure_unix_ms &&
-                                         now_ms - *restore_status->first_failure_unix_ms >= window_ms;
-          }
-          if (restore_status_out_of_date) {
-            out_of_date = true;
-            if (out_of_date_reason.empty()) {
-              out_of_date_reason = "restore_failed_for_days";
-            }
-          }
-        }
-      }
-    } catch (...) {
-    }
-    out["maintenance_available"] = display_helper_integration::maintenance_available();
-    out["helper_engine"] = display_helper_integration::legacy_helper_engine_selected() ? "legacy" : "v2";
-    bool session_current_exists = false;
-    bool session_previous_exists = false;
-    for (const auto &snapshot : golden_snapshot_candidates()) {
-      session_current_exists = session_current_exists || file_exists_nofail(snapshot.parent_path() / L"display_session_current.json");
-      session_previous_exists = session_previous_exists || file_exists_nofail(snapshot.parent_path() / L"display_session_previous.json");
-    }
-    out["session_current_exists"] = session_current_exists;
-    out["session_previous_exists"] = session_previous_exists;
-    display_helper::v2::WinScheduledTaskManager tasks;
-    out["restore_task_state"] = display_helper::restore_task_state_name(tasks.restore_task_state());
-    out["exists"] = exists;
-    out["snapshot_version"] = snapshot_version ? nlohmann::json(*snapshot_version) : nlohmann::json(nullptr);
-    out["latest_snapshot_version"] = kGoldenSnapshotLatestVersion;
-    out["has_layout"] = has_layout;
-    out["needs_layout_upgrade"] = needs_layout_upgrade;
-    out["out_of_date"] = out_of_date;
-    out["comparison_available"] = comparison_available;
-    out["out_of_date_reason"] = out_of_date_reason;
-    out["current_mismatch_reason"] = current_mismatch_reason;
-    if (restore_status) {
-      out["restore_failure_count"] = restore_status->unresolved_restore_attempts;
-      out["restore_failure_threshold"] = restore_status->failure_threshold;
-      out["restore_failure_window_hours"] = restore_status->failure_window_hours;
-      out["restore_status_reason"] = restore_status->reason;
-      out["restore_last_failure_reason"] = restore_status->last_failure_reason;
-      out["restore_first_failure_unix_ms"] = restore_status->first_failure_unix_ms ?
-                                              nlohmann::json(*restore_status->first_failure_unix_ms) :
-                                              nlohmann::json(nullptr);
-      out["restore_latest_failure_unix_ms"] = restore_status->latest_failure_unix_ms ?
-                                               nlohmann::json(*restore_status->latest_failure_unix_ms) :
-                                               nlohmann::json(nullptr);
-      out["restore_status_updated_at_unix_ms"] = restore_status->updated_at_unix_ms ?
-                                                   nlohmann::json(*restore_status->updated_at_unix_ms) :
-                                                   nlohmann::json(nullptr);
-    } else {
-      out["restore_failure_count"] = 0;
-      out["restore_failure_threshold"] = 0;
-      out["restore_failure_window_hours"] = 0;
-      out["restore_status_reason"] = "";
-      out["restore_last_failure_reason"] = "";
-      out["restore_first_failure_unix_ms"] = nlohmann::json(nullptr);
-      out["restore_latest_failure_unix_ms"] = nlohmann::json(nullptr);
-      out["restore_status_updated_at_unix_ms"] = nlohmann::json(nullptr);
-    }
-    send_response(response, out);
-  }
-
-  void deleteGolden(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-    nlohmann::json out;
-    bool any_deleted = false;
-    try {
-      for (const auto &p : golden_snapshot_candidates()) {
-        if (file_exists_nofail(p)) {
-          std::error_code ec;
-          std::filesystem::remove(p, ec);
-          if (!ec) {
-            any_deleted = true;
-          }
-        }
-      }
-      for (const auto &p : golden_snapshot_status_candidates()) {
-        if (file_exists_nofail(p)) {
-          std::error_code ec;
-          std::filesystem::remove(p, ec);
-        }
-      }
-    } catch (...) {
-    }
-    out["deleted"] = any_deleted;
-    send_response(response, out);
-  }
-#endif
-
-#ifdef _WIN32
-  nlohmann::json serviceStartupResponse(const service_ctrl::startup_state &state) {
-    const char *mode = state.start_type == SERVICE_AUTO_START   ? "automatic" :
-                       state.start_type == SERVICE_DEMAND_START ? "manual" :
-                       state.start_type == SERVICE_DISABLED     ? "disabled" :
-                                                                  "unknown";
-    return {{"status", state.status}, {"installed", state.installed}, {"automatic", state.automatic}, {"start_type", mode}, {"can_change", state.can_change}, {"error", state.error}, {"error_code", state.error_code}};
-  }
-
-  void getServiceStartup(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    send_response(response, serviceStartupResponse(service_ctrl::get_service_startup()));
-  }
-
-  void saveServiceStartup(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-    try {
-      const auto body = nlohmann::json::parse(request->content.string());
-      if (!body.is_object() || !body.contains("automatic") || !body["automatic"].is_boolean()) {
-        bad_request(response, request, "automatic must be a boolean");
-        return;
-      }
-      send_response(response, serviceStartupResponse(service_ctrl::set_service_startup(body["automatic"].get<bool>())));
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
-#endif
 
   /**
    * @brief Restart Apollo.
@@ -5908,11 +4238,6 @@ namespace confighttp {
 
     proc::proc.terminate();
 
-#ifdef _WIN32
-    if (GetConsoleWindow() == NULL) {
-      lifetime::exit_sunshine(ERROR_SHUTDOWN_IN_PROGRESS, true);
-    } else
-#endif
     {
       lifetime::exit_sunshine(0, true);
     }
@@ -6146,46 +4471,12 @@ namespace confighttp {
     print_req(request);
     nlohmann::json output_tree;
 
-#ifdef _WIN32
-    std::string version_str;
-    bool installed = false;
-    bool version_compatible = false;
-
-    std::filesystem::path driver_path = std::filesystem::path(std::getenv("SystemRoot") ? std::getenv("SystemRoot") : "C:\\Windows") / "System32" / "drivers" / "ViGEmBus.sys";
-
-    if (std::filesystem::exists(driver_path)) {
-      installed = platf::getFileVersionInfo(driver_path, version_str);
-      if (installed) {
-        std::vector<std::string> version_parts;
-        std::stringstream ss(version_str);
-        std::string part;
-        while (std::getline(ss, part, '.')) {
-          version_parts.push_back(part);
-        }
-
-        if (version_parts.size() >= 2) {
-          int major = std::stoi(version_parts[0]);
-          int minor = std::stoi(version_parts[1]);
-          version_compatible = (major > 1) || (major == 1 && minor >= 17);
-        }
-      }
-    }
-
-    output_tree["installed"] = installed;
-    output_tree["version"] = version_str;
-    output_tree["version_compatible"] = version_compatible;
-    output_tree["packaged_version"] = VIGEMBUS_PACKAGED_VERSION;
-    // Drives whether the UI presents a missing ViGEmBus as a problem or as an
-    // unused option: Sunshine Enhanced's own driver provides controllers without it.
-    output_tree["required"] = is_vigem_required();
-#else
     output_tree["error"] = "ViGEmBus is only available on Windows";
     output_tree["installed"] = false;
     output_tree["version"] = "";
     output_tree["version_compatible"] = false;
     output_tree["packaged_version"] = "";
     output_tree["required"] = false;
-#endif
 
     send_response(response, output_tree);
   }
@@ -6206,47 +4497,8 @@ namespace confighttp {
     print_req(request);
     nlohmann::json output_tree;
 
-#ifdef _WIN32
-    const std::filesystem::path installer_path = platf::appdata().parent_path() / "scripts" / "vigembus_installer.exe";
-
-    if (!std::filesystem::exists(installer_path)) {
-      output_tree["status"] = false;
-      output_tree["error"] = "ViGEmBus installer not found";
-      send_response(response, output_tree);
-      return;
-    }
-
-    std::error_code ec;
-    boost::filesystem::path working_dir = boost::filesystem::path(installer_path.string()).parent_path();
-    platf::bp::environment env = platf::bp::this_process::env();
-
-    const std::string install_cmd = std::format("{} /quiet", installer_path.string());
-    auto child = platf::run_command(true, false, install_cmd, working_dir, env, nullptr, ec, nullptr);
-
-    if (ec) {
-      output_tree["status"] = false;
-      output_tree["error"] = "Failed to start installer: " + ec.message();
-      send_response(response, output_tree);
-      return;
-    }
-
-    child.wait(ec);
-
-    if (ec) {
-      output_tree["status"] = false;
-      output_tree["error"] = "Installer failed: " + ec.message();
-    } else {
-      int exit_code = child.exit_code();
-      output_tree["status"] = (exit_code == 0);
-      output_tree["exit_code"] = exit_code;
-      if (exit_code != 0) {
-        output_tree["error"] = std::format("Installer exited with code {}", exit_code);
-      }
-    }
-#else
     output_tree["status"] = false;
     output_tree["error"] = "ViGEmBus installation is only available on Windows";
-#endif
 
     send_response(response, output_tree);
   }
@@ -6255,16 +4507,10 @@ namespace confighttp {
     if (!std::filesystem::is_regular_file(status)) {
       return false;
     }
-#ifdef _WIN32
-    auto ext = entry.path().extension().string();
-    boost::to_lower(ext);
-    return ext == ".exe" || ext == ".bat" || ext == ".cmd" || ext == ".ps1";
-#else
     const auto perms = status.permissions();
     return (perms & std::filesystem::perms::owner_exec) != std::filesystem::perms::none ||
            (perms & std::filesystem::perms::group_exec) != std::filesystem::perms::none ||
            (perms & std::filesystem::perms::others_exec) != std::filesystem::perms::none;
-#endif
   }
 
   nlohmann::json build_browse_entries(const std::filesystem::path &dir_path, const std::string &type_str) {
@@ -6311,21 +4557,6 @@ namespace confighttp {
     return entries;
   }
 
-#ifdef _WIN32
-  nlohmann::json get_windows_drives() {
-    nlohmann::json drives = nlohmann::json::array();
-    const DWORD mask = GetLogicalDrives();
-    for (char letter = 'A'; letter <= 'Z'; ++letter) {
-      if ((mask & (1u << (letter - 'A'))) == 0) {
-        continue;
-      }
-      std::string path {letter, ':', '\\'};
-      drives.push_back({{"name", path}, {"type", "directory"}, {"path", path}});
-    }
-    return drives;
-  }
-#endif
-
   void browseDirectory(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) {
       return;
@@ -6338,16 +4569,9 @@ namespace confighttp {
       const auto path_it = query_params.find("path");
       std::filesystem::path dir_path = path_it == query_params.end() ? std::filesystem::path {} : std::filesystem::path {path_it->second};
 
-#ifdef _WIN32
-      if (dir_path.empty() || dir_path == "\\" || dir_path == "/") {
-        send_response(response, {{"path", ""}, {"parent", ""}, {"entries", get_windows_drives()}});
-        return;
-      }
-#else
       if (dir_path.empty()) {
         dir_path = "/";
       }
-#endif
 
       if (std::filesystem::is_regular_file(dir_path)) {
         dir_path = dir_path.parent_path();
@@ -6450,18 +4674,7 @@ namespace confighttp {
             bad_request(response, request, "Internal server error");
           }
         };
-#ifdef _WIN32
-        if (stream_start) {
-          host_stream_control::submit_start(ticket, [worker_pool](auto guarded) {
-            worker_pool->push(std::move(guarded));
-          }, std::move(task), [response] {
-            service_unavailable(response, "Stream request canceled by the host end-stream shortcut. Submit a new request.");
-          });
-          return;
-        }
-#else
         (void) stream_start;
-#endif
         worker_pool->push(std::move(task));
       }, stream_start);
     };
@@ -6479,9 +4692,6 @@ namespace confighttp {
     register_blocking_api_route("^/api/apps/launch$", "POST", launchApp, nullptr, true);
     register_api_route("^/api/apps/close$", "POST", closeApp);
     register_api_route("^/api/apps/system/(desktop|monitor|input)/restore$", "POST", restoreSystemApp);
-#if defined(_WIN32) || defined(__linux__)
-    register_api_route("^/api/apps/rtx_hdr/live$", "POST", updateAppRtxHdrLive);
-#endif
     register_api_route("^/api/logs$", "GET", getLogs);
     register_api_route("^/api/config$", "GET", getConfig);
     register_api_route("^/api/config$", "POST", saveConfig);
@@ -6499,29 +4709,9 @@ namespace confighttp {
     register_api_route("^/api/configLocale$", "GET", getLocale);
     register_api_route("^/api/restart$", "POST", restart);
     register_api_route("^/api/quit$", "POST", quit);
-#ifdef _WIN32
-    register_api_route("^/api/service/startup$", "GET", getServiceStartup);
-    register_api_route("^/api/service/startup$", "POST", saveServiceStartup);
-#endif
     register_blocking_api_route("^/api/reset-display-device-persistence$", "POST", resetDisplayDevicePersistence);
-#if defined(_WIN32) || defined(__linux__)
-    register_blocking_api_route("^/api/display/terminate_virtual$", "POST", postTerminateVirtualDisplay);
-#endif
-#ifdef _WIN32
-    register_blocking_api_route("^/api/display/export_golden$", "POST", postExportGoldenDisplay);
-    register_blocking_api_route("^/api/display/golden_status$", "GET", getGoldenStatus);
-    register_api_route("^/api/display/golden$", "DELETE", deleteGolden);
-#endif
     register_api_route("^/api/password$", "POST", savePassword);
     register_blocking_api_route("^/api/display-devices$", "GET", getDisplayDevices);
-#ifdef _WIN32
-    register_blocking_api_route("^/api/framegen/edid-refresh$", "GET", getFramegenEdidRefresh);
-    register_api_route("^/api/health/vigem$", "GET", getVigemHealth);
-    register_api_route("^/api/health/vulkan-hdr-layer$", "GET", getVulkanHdrLayerHealth);
-    register_api_route("^/api/health/vulkan-hdr-layer/register$", "POST", postVulkanHdrLayerRegister);
-    register_api_route("^/api/health/crashdump$", "GET", getCrashDumpStatus);
-    register_api_route("^/api/health/crashdump/dismiss$", "POST", postCrashDumpDismiss);
-#endif
     register_api_route("^/api/apps/([A-Fa-f0-9-]+)/cover$", "GET", getAppCover);
     register_api_route("^/api/apps/([A-Fa-f0-9-]+)/icon$", "GET", getAppIcon);
     register_api_route("^/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$", "DELETE", deleteApp);
@@ -6540,9 +4730,7 @@ namespace confighttp {
     register_api_route("^/api/session/idr$", "POST", postSessionIdr);
     register_api_route("^/api/host/stats$", "GET", getHostStats);
     register_api_route("^/api/host/info$", "GET", getHostInfo);
-#ifdef __APPLE__
     register_blocking_api_route("^/api/macos/permissions$", "GET", getMacOSPermissions);
-#endif
     register_api_route("^/api/rtsp/sessions$", "GET", listRTSPSessions);
     register_blocking_api_route("^/api/webrtc/capabilities$", "GET", getWebRTCCapabilities);
     register_api_route("^/api/webrtc/sessions$", "GET", listWebRTCSessions);
@@ -6565,39 +4753,11 @@ namespace confighttp {
     register_api_route("^/api/vigembus/status$", "GET", getViGEmBusStatus);
     register_api_route("^/api/vigembus/install$", "POST", installViGEmBus);
     register_api_route("^/api/apps/purge_autosync$", "POST", purgeAutoSyncedApps);
-#if defined(_WIN32) || defined(__linux__)
-    register_api_route("^/api/frame-limiter/status$", "GET", getFrameLimiterStatus);
-#endif
     register_api_route("^/api/steam/status$", "GET", getSteamStatus);
     register_api_route("^/api/steam/games$", "GET", getSteamGames);
     register_api_route("^/api/steam/force_sync$", "POST", postSteamForceSync);
     register_api_route("^/api/steam/launch$", "POST", postSteamLaunch);
-#ifdef __linux__
-    register_api_route("^/api/lutris/status$", "GET", getLutrisStatus);
-    register_api_route("^/api/lutris/games$", "GET", getLutrisGames);
-    register_api_route("^/api/lutris/force_sync$", "POST", postLutrisForceSync);
-    register_api_route("^/api/lutris/launch$", "POST", postLutrisLaunch);
-#endif
-#ifdef _WIN32
-    register_api_route("^/api/playnite/status$", "GET", getPlayniteStatus);
-    register_api_route("^/api/rtss/status$", "GET", getRtssStatus);
-    register_api_route("^/api/lossless_scaling/status$", "GET", getLosslessScalingStatus);
-    register_api_route("^/api/playnite/install$", "POST", installPlaynite);
-    register_api_route("^/api/playnite/uninstall$", "POST", uninstallPlaynite);
-    register_api_route("^/api/playnite/games$", "GET", getPlayniteGames);
-    register_api_route("^/api/playnite/categories$", "GET", getPlayniteCategories);
-    register_api_route("^/api/playnite/force_sync$", "POST", postPlayniteForceSync);
-    register_blocking_api_route("^/api/playnite/cover$", "POST", postPlayniteCover);
-    register_api_route("^/api/playnite/launch$", "POST", postPlayniteLaunch);
-    // Export logs bundle (Windows only). Collection and sanitizing can take
-    // seconds on large log sets; keep it off the single io thread so the rest
-    // of the WebUI stays responsive during an export.
-    register_blocking_api_route("^/api/logs/export$", "GET", downloadPlayniteLogs);
-    register_blocking_api_route("^/api/logs/export_crash/manifest$", "GET", getCrashBundleManifest);
-    register_blocking_api_route("^/api/logs/export_crash$", "GET", downloadCrashBundle);
-#else
     register_blocking_api_route("^/api/logs/export$", "GET", downloadLogs);
-#endif
     register_api_route("^/api/token$", "POST", generateApiToken);
     register_api_route("^/api/tokens$", "GET", listApiTokens);
     register_api_route("^/api/token/routes$", "GET", listApiTokenRoutes);

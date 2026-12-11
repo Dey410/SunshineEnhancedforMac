@@ -34,8 +34,6 @@
 #include <nlohmann/json.hpp>
 
 // local includes
-#include "amf/amf_config_policy.h"
-#include "amf/amf_lifecycle.h"
 #include "config.h"
 #include "config_key.h"
 #include "config_lutris.h"
@@ -65,52 +63,10 @@
 #include "virtual_display_scale.h"
 #include "webrtc_stream.h"
 
-#ifdef __APPLE__
-  #include "platform/macos/virtual_display.h"
-#endif
-
-#ifdef __linux__
-  #include "platform/linux/private_display.h"
-  #include "platform/linux/rtx_hdr_runtime.h"
-#endif
-
-#ifdef _WIN32
-  #include "platform/windows/utils.h"
-
-  #include <shellapi.h>
-  #include <Windows.h>
-  #include "platform/windows/hotkey_manager.h"
-  #include "platform/windows/misc.h"
-  #include "platform/windows/rtx_hdr_runtime.h"
-
-  #include <shellapi.h>
-  #include <Windows.h>
-#endif
-
-#if !defined(__ANDROID__) && !defined(__APPLE__)
-  // For NVENC legacy constants
-  #include <ffnvcodec/nvEncodeAPI.h>
-#endif
-
-#if defined(_WIN32) && !defined(DOXYGEN)
-  #ifdef _GLIBCXX_USE_C99_INTTYPES
-    #undef _GLIBCXX_USE_C99_INTTYPES
-  #endif
-  #include <AMF/components/VideoEncoderAV1.h>
-  #include <AMF/components/VideoEncoderHEVC.h>
-  #include <AMF/components/VideoEncoderVCE.h>
-#endif
+#include "platform/macos/virtual_display.h"
 
 namespace fs = std::filesystem;
 using namespace std::literals;
-
-#ifdef _WIN32
-namespace VDISPLAY {
-  bool is_virtual_display_output(const std::string &output_identifier);
-  bool is_virtual_display_selection(const std::string &output_identifier);
-  bool has_active_physical_display();
-}  // namespace VDISPLAY
-#endif
 
 #define CA_DIR "credentials"
 #define PRIVATE_KEY_FILE CA_DIR "/cakey.pem"
@@ -125,337 +81,6 @@ namespace config {
       const std::unordered_map<std::string, std::string> &vars
     );
   }
-
-  namespace nv {
-    constexpr std::string_view split_encode_key = "nvenc_split_encode"sv;
-    constexpr std::string_view legacy_split_encode_key = "nvenc_force_split_encode"sv;
-
-    std::string normalize_split_encode_key(std::string key) {
-      if (key == legacy_split_encode_key) {
-        return std::string(split_encode_key);
-      }
-      return key;
-    }
-
-    void normalize_split_encode_alias(std::unordered_map<std::string, std::string> &vars) {
-      auto legacy = vars.find(std::string(legacy_split_encode_key));
-      if (legacy == vars.end()) {
-        return;
-      }
-
-      if (!vars.contains(std::string(split_encode_key))) {
-        vars.emplace(std::string(split_encode_key), legacy->second);
-      }
-      vars.erase(legacy);
-    }
-
-    nvenc::nvenc_two_pass twopass_from_view(const ::std::string_view &preset) {
-      if (preset == "disabled") {
-        return nvenc::nvenc_two_pass::disabled;
-      }
-      if (preset == "quarter_res") {
-        return nvenc::nvenc_two_pass::quarter_resolution;
-      }
-      if (preset == "full_res") {
-        return nvenc::nvenc_two_pass::full_resolution;
-      }
-      BOOST_LOG(warning) << "config: unknown nvenc_twopass value: " << preset;
-      return nvenc::nvenc_two_pass::quarter_resolution;
-    }
-
-    nvenc::split_encode_mode split_encode_mode_from_view(const std::string_view &value) {
-      if (value == "auto" || value == "driver_decides") {
-        return nvenc::split_encode_mode::auto_mode;
-      }
-      if (value == "enabled") {
-        return nvenc::split_encode_mode::enabled;
-      }
-      if (value == "disabled") {
-        return nvenc::split_encode_mode::disabled;
-      }
-      BOOST_LOG(warning) << "config: unknown " << split_encode_key << " value: " << value;
-      return nvenc::split_encode_mode::auto_mode;
-    }
-
-  }  // namespace nv
-
-  namespace amd {
-#if !defined(_WIN32) || defined(DOXYGEN)
-  // values accurate as of 27/12/2022, but aren't strictly necessary for MacOS build
-  #define AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED 100
-  #define AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY 30
-  #define AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED 70
-  #define AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED 10
-  #define AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY 0
-  #define AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED 5
-  #define AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED 1
-  #define AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY 2
-  #define AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED 0
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CONSTANT_QP 0
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CBR 3
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR 2
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR 1
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP 0
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR 3
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR 2
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR 1
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP 0
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR 1
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR 2
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR 3
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_QUALITY_VBR 4
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR 5
-  #define AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR 6
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_QUALITY_VBR 4
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR 5
-  #define AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR 6
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_QUALITY_VBR 4
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR 5
-  #define AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR 6
-  #define AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING 0
-  #define AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY 1
-  #define AMF_VIDEO_ENCODER_AV1_USAGE_ULTRA_LOW_LATENCY 2
-  #define AMF_VIDEO_ENCODER_AV1_USAGE_WEBCAM 3
-  #define AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY_HIGH_QUALITY 5
-  #define AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING 0
-  #define AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY 1
-  #define AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY 2
-  #define AMF_VIDEO_ENCODER_HEVC_USAGE_WEBCAM 3
-  #define AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY_HIGH_QUALITY 5
-  #define AMF_VIDEO_ENCODER_USAGE_TRANSCODING 0
-  #define AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY 1
-  #define AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY 2
-  #define AMF_VIDEO_ENCODER_USAGE_WEBCAM 3
-  #define AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY_HIGH_QUALITY 5
-  #define AMF_VIDEO_ENCODER_UNDEFINED 0
-  #define AMF_VIDEO_ENCODER_CABAC 1
-  #define AMF_VIDEO_ENCODER_CALV 2
-#endif
-
-    enum class quality_av1_e : int {
-      speed = AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED,  ///< Speed preset
-      quality = AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY,  ///< Quality preset
-      balanced = AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED  ///< Balanced preset
-    };
-
-    enum class quality_hevc_e : int {
-      speed = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED,  ///< Speed preset
-      quality = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY,  ///< Quality preset
-      balanced = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED  ///< Balanced preset
-    };
-
-    enum class quality_h264_e : int {
-      speed = AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED,  ///< Speed preset
-      quality = AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY,  ///< Quality preset
-      balanced = AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED  ///< Balanced preset
-    };
-
-    enum class rc_av1_e : int {
-      cbr = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CBR,  ///< CBR
-      cqp = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CONSTANT_QP,  ///< CQP
-      vbr_latency = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR,  ///< VBR with latency constraints
-      vbr_peak = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR,  ///< VBR with peak constraints
-      qvbr = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_QUALITY_VBR,  ///< Quality-defined VBR
-      hqvbr = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR,  ///< High quality VBR
-      hqcbr = AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR  ///< High quality CBR
-    };
-
-    enum class rc_hevc_e : int {
-      cbr = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR,  ///< CBR
-      cqp = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP,  ///< CQP
-      vbr_latency = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR,  ///< VBR with latency constraints
-      vbr_peak = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR,  ///< VBR with peak constraints
-      qvbr = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_QUALITY_VBR,  ///< Quality-defined VBR
-      hqvbr = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR,  ///< High quality VBR
-      hqcbr = AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR  ///< High quality CBR
-    };
-
-    enum class rc_h264_e : int {
-      cbr = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR,  ///< CBR
-      cqp = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP,  ///< CQP
-      vbr_latency = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR,  ///< VBR with latency constraints
-      vbr_peak = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR,  ///< VBR with peak constraints
-      qvbr = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_QUALITY_VBR,  ///< Quality-defined VBR
-      hqvbr = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_HIGH_QUALITY_VBR,  ///< High quality VBR
-      hqcbr = AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_HIGH_QUALITY_CBR  ///< High quality CBR
-    };
-
-    enum class usage_av1_e : int {
-      transcoding = AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING,  ///< Transcoding preset
-      webcam = AMF_VIDEO_ENCODER_AV1_USAGE_WEBCAM,  ///< Webcam preset
-      lowlatency_high_quality = AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY_HIGH_QUALITY,  ///< Low latency high quality preset
-      lowlatency = AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY,  ///< Low latency preset
-      ultralowlatency = AMF_VIDEO_ENCODER_AV1_USAGE_ULTRA_LOW_LATENCY  ///< Ultra low latency preset
-    };
-
-    enum class usage_hevc_e : int {
-      transcoding = AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING,  ///< Transcoding preset
-      webcam = AMF_VIDEO_ENCODER_HEVC_USAGE_WEBCAM,  ///< Webcam preset
-      lowlatency_high_quality = AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY_HIGH_QUALITY,  ///< Low latency high quality preset
-      lowlatency = AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY,  ///< Low latency preset
-      ultralowlatency = AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY  ///< Ultra low latency preset
-    };
-
-    enum class usage_h264_e : int {
-      transcoding = AMF_VIDEO_ENCODER_USAGE_TRANSCODING,  ///< Transcoding preset
-      webcam = AMF_VIDEO_ENCODER_USAGE_WEBCAM,  ///< Webcam preset
-      lowlatency_high_quality = AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY_HIGH_QUALITY,  ///< Low latency high quality preset
-      lowlatency = AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY,  ///< Low latency preset
-      ultralowlatency = AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY  ///< Ultra low latency preset
-    };
-
-    enum coder_e : int {
-      _auto = AMF_VIDEO_ENCODER_UNDEFINED,  ///< Auto
-      cabac = AMF_VIDEO_ENCODER_CABAC,  ///< CABAC
-      cavlc = AMF_VIDEO_ENCODER_CALV  ///< CAVLC
-    };
-
-    template<class T>
-    ::std::optional<int> quality_from_view(const ::std::string_view &quality_type, const ::std::optional<int>(&original)) {
-      if (quality_type == "auto"sv) {
-        return ::std::nullopt;
-      }
-#define _CONVERT_(x) \
-  if (quality_type == #x##sv) \
-  return (int) T::x
-      _CONVERT_(balanced);
-      _CONVERT_(quality);
-      _CONVERT_(speed);
-#undef _CONVERT_
-      return original;
-    }
-
-    template<class T>
-    ::std::optional<int> rc_from_view(const ::std::string_view &rc, const ::std::optional<int>(&original)) {
-#define _CONVERT_(x) \
-  if (rc == #x##sv) \
-  return (int) T::x
-      _CONVERT_(cbr);
-      _CONVERT_(cqp);
-      _CONVERT_(vbr_latency);
-      _CONVERT_(vbr_peak);
-      _CONVERT_(qvbr);
-      _CONVERT_(hqvbr);
-      _CONVERT_(hqcbr);
-#undef _CONVERT_
-      return original;
-    }
-
-    template<class T>
-    ::std::optional<int> usage_from_view(const ::std::string_view &usage, const ::std::optional<int>(&original)) {
-#define _CONVERT_(x) \
-  if (usage == #x##sv) \
-  return (int) T::x
-      _CONVERT_(lowlatency);
-      _CONVERT_(lowlatency_high_quality);
-      _CONVERT_(transcoding);
-      _CONVERT_(ultralowlatency);
-      _CONVERT_(webcam);
-#undef _CONVERT_
-      return original;
-    }
-
-    // Tri-state knobs: explicit boolean spellings force the AMF property on/off;
-    // anything else (including "auto") returns nullopt so the usage preset's
-    // driver default is left untouched. Accept the legacy bool spellings because
-    // older configs may contain amd_vbaq=true/false rather than enabled/disabled.
-    ::std::optional<int> tristate_from_view(const ::std::string_view &value) {
-      if (value == "true"sv || value == "yes"sv || value == "enable"sv ||
-          value == "enabled"sv || value == "on"sv || value == "1"sv) {
-        return 1;
-      }
-      if (value == "false"sv || value == "no"sv || value == "disable"sv ||
-          value == "disabled"sv || value == "off"sv || value == "0"sv) {
-        return 0;
-      }
-      if (!value.empty() && value != "auto"sv) {
-        BOOST_LOG(warning) << "Unknown tri-state value ["sv << value << "], falling back to auto"sv;
-      }
-      return ::std::nullopt;
-    }
-
-    // AV1 encoding-latency mode. "auto" leaves the driver default; the rest map to
-    // AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE_ENUM values.
-    ::std::optional<int> av1_latency_from_view(const ::std::string_view &value) {
-      if (value == "none"sv) {
-        return 0;
-      }
-      if (value == "power_saving"sv) {
-        return 1;
-      }
-      if (value == "realtime"sv) {
-        return 2;
-      }
-      if (value == "lowest"sv) {
-        return 3;
-      }
-      if (!value.empty() && value != "auto"sv) {
-        BOOST_LOG(warning) << "Unknown amd_av1_latency_mode value ["sv << value << "], falling back to auto"sv;
-      }
-      return ::std::nullopt;
-    }
-
-    int coder_from_view(const ::std::string_view &coder) {
-      if (coder == "auto"sv) {
-        return _auto;
-      }
-      if (coder == "cabac"sv || coder == "ac"sv) {
-        return cabac;
-      }
-      if (coder == "cavlc"sv || coder == "vlc"sv) {
-        return cavlc;
-      }
-
-      return _auto;
-    }
-  }  // namespace amd
-
-  namespace qsv {
-    enum preset_e : int {
-      veryslow = 1,  ///< veryslow preset
-      slower = 2,  ///< slower preset
-      slow = 3,  ///< slow preset
-      medium = 4,  ///< medium preset
-      fast = 5,  ///< fast preset
-      faster = 6,  ///< faster preset
-      veryfast = 7  ///< veryfast preset
-    };
-
-    enum cavlc_e : int {
-      _auto = false,  ///< Auto
-      enabled = true,  ///< Enabled
-      disabled = false  ///< Disabled
-    };
-
-    ::std::optional<int> preset_from_view(const ::std::string_view &preset) {
-#define _CONVERT_(x) \
-  if (preset == #x##sv) \
-  return x
-      _CONVERT_(veryslow);
-      _CONVERT_(slower);
-      _CONVERT_(slow);
-      _CONVERT_(medium);
-      _CONVERT_(fast);
-      _CONVERT_(faster);
-      _CONVERT_(veryfast);
-#undef _CONVERT_
-      return std::nullopt;
-    }
-
-    ::std::optional<int> coder_from_view(const ::std::string_view &coder) {
-      if (coder == "auto"sv) {
-        return _auto;
-      }
-      if (coder == "cabac"sv || coder == "ac"sv) {
-        return disabled;
-      }
-      if (coder == "cavlc"sv || coder == "vlc"sv) {
-        return enabled;
-      }
-      return std::nullopt;
-    }
-
-  }  // namespace qsv
 
   namespace vt {
 
@@ -754,76 +379,9 @@ namespace config {
       return (v > 0 && v <= 0xFF) ? v : 0;
     }
 
-#ifdef _WIN32
-    std::uint32_t snapshot_restore_hotkey_modifiers_from_view(const std::string_view value) {
-      std::string raw(value);
-      auto trim = [](std::string &text) {
-        text.erase(
-          text.begin(),
-          std::find_if(text.begin(), text.end(), [](unsigned char ch) {
-            return !std::isspace(ch);
-          })
-        );
-        text.erase(
-          std::find_if(text.rbegin(), text.rend(), [](unsigned char ch) {
-            return !std::isspace(ch);
-          }).base(),
-          text.end()
-        );
-      };
-      trim(raw);
-      if (raw.empty()) {
-        return 0;
-      }
-
-      std::string lower = raw;
-      for (auto &ch : lower) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-      }
-
-      if (lower == "default"sv) {
-        return MOD_CONTROL | MOD_ALT | MOD_SHIFT;
-      }
-
-      if (lower == "disabled"sv || lower == "none"sv || lower == "off"sv) {
-        return 0;
-      }
-
-      for (auto &ch : lower) {
-        if (ch == '+' || ch == '|' || ch == ',' || ch == ';') {
-          ch = ' ';
-        }
-      }
-
-      std::uint32_t modifiers = 0;
-      std::stringstream ss(lower);
-      std::string token;
-      while (ss >> token) {
-        if (token == "ctrl"sv || token == "control"sv) {
-          modifiers |= MOD_CONTROL;
-          continue;
-        }
-        if (token == "alt"sv) {
-          modifiers |= MOD_ALT;
-          continue;
-        }
-        if (token == "shift"sv) {
-          modifiers |= MOD_SHIFT;
-          continue;
-        }
-        if (token == "win"sv || token == "windows"sv || token == "meta"sv) {
-          modifiers |= MOD_WIN;
-          continue;
-        }
-      }
-
-      return modifiers;
-    }
-#else
     std::uint32_t snapshot_restore_hotkey_modifiers_from_view(const std::string_view) {
       return 0;
     }
-#endif
   }  // namespace dd
 
   video_t::virtual_display_mode_e virtual_display_mode_from_view(const ::std::string_view value) {
@@ -858,53 +416,12 @@ namespace config {
       11,  // superfast
     },  // software
 
-    {},  // nv
-    true,  // nv_realtime_hags
-    true,  // nv_opengl_vulkan_on_dxgi
-    true,  // nv_sunshine_high_power_mode
-    {},  // nv_legacy
-
-    {
-      qsv::medium,  // preset
-      qsv::_auto,  // cavlc
-      false,  // slow_hevc
-    },  // qsv
-
-    {
-      (int) amd::usage_h264_e::ultralowlatency,  // usage (h264)
-      (int) amd::usage_hevc_e::ultralowlatency,  // usage (hevc)
-      (int) amd::usage_av1_e::ultralowlatency,  // usage (av1)
-      (int) amd::rc_h264_e::vbr_latency,  // rate control (h264)
-      (int) amd::rc_hevc_e::vbr_latency,  // rate control (hevc)
-      (int) amd::rc_av1_e::vbr_latency,  // rate control (av1)
-      std::nullopt,  // qvbr_quality_level (0/unset = encoder default)
-      0,  // enforce_hrd
-      (int) amd::quality_h264_e::speed,  // quality (h264)
-      (int) amd::quality_hevc_e::speed,  // quality (hevc)
-      (int) amd::quality_av1_e::speed,  // quality (av1)
-      0,  // preanalysis
-      1,  // vbaq
-      (int) amd::coder_e::_auto,  // coder
-      0,  // ltr_frames (native AMF; 0 = off)
-      0,  // input_queue_size (native AMF; 0 = leave driver queue unset/auto)
-      std::nullopt,  // smart_access_video (auto)
-      std::nullopt,  // lowlatency_mode (auto)
-      std::nullopt,  // high_motion_quality_boost (auto)
-      std::nullopt,  // av1_screen_content (auto)
-      std::nullopt,  // av1_latency_mode (auto)
-      0,  // av1_tiles (preserve client/preset behavior)
-    },  // amd
-
     {
       0,
       0,
       1,
       -1,
     },  // vt
-
-    {
-      false,  // strict_rc_buffer
-    },  // vaapi
 
     {
       2,  // vk.tune (default: ll - low latency)
@@ -928,11 +445,7 @@ namespace config {
     {},  // output_name
 
     video_t::virtual_display_mode_e::per_client,  // virtual_display_mode
-#ifdef __APPLE__
     video_t::virtual_display_layout_e::automatic,  // virtual_display_layout
-#else
-    video_t::virtual_display_layout_e::exclusive,  // virtual_display_layout
-#endif
     true,  // virtual_display_keep_while_paused
 
     4,  // virtual_display_max_clients
@@ -957,11 +470,7 @@ namespace config {
       true,  // always_restore_from_golden (uses session fallback until a golden snapshot exists)
       video_t::dd_t::helper_engine_e::automatic,  // display_helper_engine
       0,  // snapshot_restore_hotkey
-#ifdef _WIN32
-      MOD_CONTROL | MOD_ALT | MOD_SHIFT,  // snapshot_restore_hotkey_modifiers
-#else
       0,  // snapshot_restore_hotkey_modifiers
-#endif
       0,  // end_stream_hotkey (disabled by default)
       0x7,  // end_stream_hotkey_modifiers (ctrl+alt+shift)
       true,  // use_sunshine_virtual_display_driver
@@ -1040,12 +549,8 @@ namespace config {
     std::chrono::duration<double> {1 / 24.9},  // key_repeat_period
 
     {
-#ifdef SUNSHINE_BUILD_STEAMOS
-      "xone",
-#else
       platf::supported_gamepads(nullptr).front().name.data(),
       platf::supported_gamepads(nullptr).front().name.size(),
-#endif
     },  // Default gamepad
     true,  // back as touchpad click enabled (manual DS4 only)
     true,  // client gamepads with motion events are emulated as DS4
@@ -1089,13 +594,8 @@ namespace config {
   };
 
   namespace {
-    #ifdef __linux__
-    constexpr std::string_view default_config_filename = "sunshine-enhanced.conf";
-    constexpr std::string_view default_log_filename = "sunshine-enhanced.log";
-    #else
     constexpr std::string_view default_config_filename = "sunshine.conf";
     constexpr std::string_view default_log_filename = "sunshine.log";
-    #endif
 
     int default_min_log_level() {
       if (version_compare::is_prerelease_build(PROJECT_BUILD_CHANNEL, PROJECT_VERSION)) {
@@ -1467,16 +967,6 @@ namespace config {
     input = to_bool(tmp);
   }
 
-#ifdef _WIN32
-  bool vulkan_hdr_layer_preference(std::string_view file_content) {
-    auto vars = parse_config(file_content);
-    merge_config_overrides(vars, command_line_overrides);
-    bool enabled = default_video.dd.vulkan_hdr_layer;
-    bool_f(vars, "vulkan_hdr_layer", enabled);
-    return enabled;
-  }
-#endif
-
   void double_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input) {
     std::string tmp;
     string_f(vars, name, tmp);
@@ -1753,11 +1243,7 @@ namespace config {
   void log_config_settings(const std::unordered_map<std::string, std::string> &vars, bool save) {
     for (auto &[name, val] : vars) {
       bool is_redacted = std::ranges::find(config::redacted_config, name) != config::redacted_config.end();
-#ifdef _WIN32
-      BOOST_LOG(info) << "config: '"sv << name << "' = "sv << (is_redacted ? "[redacted]" : utf8ToAcp(val));
-#else
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << (is_redacted ? "[redacted]" : val);
-#endif
       if (save) {
         modified_config_settings[name] = val;
       }
@@ -1768,7 +1254,6 @@ namespace config {
     reset_runtime_config_to_defaults();
     std::chrono::milliseconds control_peer_timeout {0};
 
-    nv::normalize_split_encode_alias(vars);
     log_config_settings(vars, true);
 
     auto drop_deprecated_option = [&](const char *name) {
@@ -1812,109 +1297,10 @@ namespace config {
     }
     string_f(vars, "sw_tune", video.sw.sw_tune);
 
-    int_between_f(vars, "nvenc_preset", video.nv.quality_preset, {1, 7});
-    int_between_f(vars, "nvenc_vbv_increase", video.nv.vbv_percentage_increase, {0, 400});
-    bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
-    bool_f(vars, "nvenc_temporal_aq", video.nv.temporal_aq);
-    generic_f(vars, "nvenc_split_encode", video.nv.split_encode_mode, nv::split_encode_mode_from_view);
-    generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
-    bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
-    bool_f(vars, "nvenc_intra_refresh", video.nv.intra_refresh);
-    bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
-    bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
-    bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
-
-#if !defined(__ANDROID__) && !defined(__APPLE__)
-    video.nv_legacy.preset = video.nv.quality_preset + 11;
-    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
-    video.nv_legacy.h264_coder = video.nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
-    video.nv_legacy.aq = video.nv.adaptive_quantization;
-    video.nv_legacy.vbv_percentage_increase = video.nv.vbv_percentage_increase;
-    video.nv_legacy.split_encode_mode = video.nv.split_encode_mode == nvenc::split_encode_mode::enabled ? NV_ENC_SPLIT_AUTO_FORCED_MODE :
-                                        video.nv.split_encode_mode == nvenc::split_encode_mode::disabled ? NV_ENC_SPLIT_DISABLE_MODE :
-                                                                                                          NV_ENC_SPLIT_AUTO_MODE;
-#endif
-
-    int_f(vars, "qsv_preset", video.qsv.qsv_preset, qsv::preset_from_view);
-    int_f(vars, "qsv_coder", video.qsv.qsv_cavlc, qsv::coder_from_view);
-    bool_f(vars, "qsv_slow_hevc", video.qsv.qsv_slow_hevc);
-
-    std::string quality;
-    string_f(vars, "amd_quality", quality);
-    if (!quality.empty()) {
-      video.amd.amd_quality_h264 = amd::quality_from_view<amd::quality_h264_e>(quality, video.amd.amd_quality_h264);
-      video.amd.amd_quality_hevc = amd::quality_from_view<amd::quality_hevc_e>(quality, video.amd.amd_quality_hevc);
-      video.amd.amd_quality_av1 = amd::quality_from_view<amd::quality_av1_e>(quality, video.amd.amd_quality_av1);
-    }
-
-    std::string rc;
-    string_f(vars, "amd_rc", rc);
-    int_f(vars, "amd_coder", video.amd.amd_coder, amd::coder_from_view);
-    if (!rc.empty()) {
-      video.amd.amd_rc_h264 = amd::rc_from_view<amd::rc_h264_e>(rc, video.amd.amd_rc_h264);
-      video.amd.amd_rc_hevc = amd::rc_from_view<amd::rc_hevc_e>(rc, video.amd.amd_rc_hevc);
-      video.amd.amd_rc_av1 = amd::rc_from_view<amd::rc_av1_e>(rc, video.amd.amd_rc_av1);
-    }
-
-    // Only forwarded to the encoder when the 'qvbr' rate control method is selected.
-    // 0 (or an unset value) leaves the level at the encoder default.
-    int qvbr_quality_level = 0;
-    int_f(vars, "amd_qvbr_quality_level", qvbr_quality_level);
-    if (qvbr_quality_level > 0) {
-      if (qvbr_quality_level > 51) {
-        BOOST_LOG(warning) << "config: amd_qvbr_quality_level must be between 1 and 51, ignoring value: "sv << qvbr_quality_level;
-      } else {
-        video.amd.amd_qvbr_quality_level = qvbr_quality_level;
-      }
-    } else if (qvbr_quality_level < 0) {
-      BOOST_LOG(warning) << "config: amd_qvbr_quality_level must be between 1 and 51, ignoring value: "sv << qvbr_quality_level;
-    }
-
-    std::string usage;
-    string_f(vars, "amd_usage", usage);
-    if (!usage.empty()) {
-      video.amd.amd_usage_h264 = amd::usage_from_view<amd::usage_h264_e>(usage, video.amd.amd_usage_h264);
-      video.amd.amd_usage_hevc = amd::usage_from_view<amd::usage_hevc_e>(usage, video.amd.amd_usage_hevc);
-      video.amd.amd_usage_av1 = amd::usage_from_view<amd::usage_av1_e>(usage, video.amd.amd_usage_av1);
-    }
-
-    bool_f(vars, "amd_preanalysis", (bool &) video.amd.amd_preanalysis);
-    int_f(vars, "amd_vbaq", video.amd.amd_vbaq, amd::tristate_from_view);
-    bool_f(vars, "amd_enforce_hrd", (bool &) video.amd.amd_enforce_hrd);
-
-    // Native AMF encoder (amdvce_experimental) tuning knobs.
-    int_f(vars, "amd_ltr_frames", video.amd.amd_ltr_frames);
-    if (video.amd.amd_ltr_frames < 0 || video.amd.amd_ltr_frames > 2) {
-      BOOST_LOG(warning) << "config: amd_ltr_frames must be between 0 and 2, clamping: "sv << video.amd.amd_ltr_frames;
-      video.amd.amd_ltr_frames = std::clamp(video.amd.amd_ltr_frames, 0, 2);
-    }
-    int_f(vars, "amd_input_queue_size", video.amd.amd_input_queue_size);
-    if (video.amd.amd_input_queue_size < 0 || video.amd.amd_input_queue_size > 32) {
-      BOOST_LOG(warning) << "config: amd_input_queue_size must be between 0 and 32, clamping: "sv << video.amd.amd_input_queue_size;
-      video.amd.amd_input_queue_size = std::clamp(video.amd.amd_input_queue_size, 0, 32);
-    }
-
-    // Curated opt-in native-AMF feature knobs. Default "auto" leaves the AMF
-    // driver default untouched, so none of these change behavior unless enabled.
-    int_f(vars, "amd_smart_access_video", video.amd.amd_smart_access_video, amd::tristate_from_view);
-    int_f(vars, "amd_lowlatency_mode", video.amd.amd_lowlatency_mode, amd::tristate_from_view);
-    int_f(vars, "amd_high_motion_quality_boost", video.amd.amd_high_motion_quality_boost, amd::tristate_from_view);
-    int_f(vars, "amd_av1_screen_content", video.amd.amd_av1_screen_content, amd::tristate_from_view);
-    int_f(vars, "amd_av1_latency_mode", video.amd.amd_av1_latency_mode, amd::av1_latency_from_view);
-    int_f(vars, "amd_av1_tiles", video.amd.amd_av1_tiles);
-    if (!amf::config_policy::valid_av1_tiles_override(video.amd.amd_av1_tiles)) {
-      BOOST_LOG(warning) << "config: amd_av1_tiles must be 0, 1, 2 or 4; using auto instead of "sv << video.amd.amd_av1_tiles;
-      video.amd.amd_av1_tiles = 0;
-    }
-
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
     int_f(vars, "vt_software", video.vt.vt_allow_sw, vt::allow_software_from_view);
     int_f(vars, "vt_software", video.vt.vt_require_sw, vt::force_software_from_view);
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
-
-    bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
 
     int_f(vars, "vk_tune", video.vk.tune);
     int_f(vars, "vk_rc_mode", video.vk.rc_mode);
@@ -1931,13 +1317,6 @@ namespace config {
     bool_f(vars, "wgc_pacing_smoothing", video.wgc_pacing_smoothing);
     bool_f(vars, "wgc_direct_encoder_input", video.wgc_direct_encoder_input);
     string_f(vars, "encoder", video.encoder);
-    const auto configured_encoder = video.encoder;
-    video.encoder = std::string(nvenc::canonical_encoder_name(video.encoder));
-    video.encoder = std::string(amf::lifecycle::canonical_encoder_name(video.encoder));
-    if (video.encoder != configured_encoder) {
-      BOOST_LOG(info) << "config: encoder = " << configured_encoder
-                      << " is deprecated; using " << video.encoder << '.';
-    }
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "adapter_pnp_id", video.adapter_pnp_id);
     if (!video.adapter_pnp_id.empty() && video.adapter_name.empty()) {
@@ -1950,24 +1329,6 @@ namespace config {
     [[maybe_unused]] const bool virtual_display_mode_specified =
       virtual_display_mode_it != vars.end() && !virtual_display_mode_it->second.empty();
     generic_f(vars, "virtual_display_mode", video.virtual_display_mode, virtual_display_mode_from_view);
-#ifdef _WIN32
-    // The virtual-display pipeline is built around Windows 11 capture features (WGC
-    // frame-generation capture at 4x refresh), so unconfigured Windows 10 hosts stay on
-    // the physical display; an explicit config value always wins.
-    if (!virtual_display_mode_specified && !platf::is_windows_11_or_later()) {
-      video.virtual_display_mode = video_t::virtual_display_mode_e::disabled;
-    }
-#elif defined(__linux__)
-    // Preserve upgrades on hosts that have not installed/provisioned a private
-    // connector yet. An explicit mode or connector list remains authoritative.
-    const auto linux_private_outputs = vars.find("virtual_display_outputs");
-    const bool linux_private_outputs_specified =
-      linux_private_outputs != vars.end() && !linux_private_outputs->second.empty();
-    if (!virtual_display_mode_specified && !linux_private_outputs_specified &&
-        !platf::linux_private_display::kernel_pool_available()) {
-      video.virtual_display_mode = video_t::virtual_display_mode_e::disabled;
-    }
-#endif
     generic_f(vars, "virtual_display_layout", video.virtual_display_layout, virtual_display_layout_from_view);
     bool_f(vars, "virtual_display_keep_while_paused", video.virtual_display_keep_while_paused);
     int_between_f(vars, "virtual_display_max_clients", video.virtual_display_max_clients, {1, 8});
@@ -2220,7 +1581,6 @@ namespace config {
     int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
 
     path_f(vars, "file_apps", stream.file_apps);
-#ifndef __ANDROID__
     // TODO: Android can possibly support this
     if (!fs::exists(stream.file_apps.c_str())) {
       fs::copy_file(SUNSHINE_ASSETS_DIR "/apps.json", stream.file_apps);
@@ -2230,7 +1590,6 @@ namespace config {
         fs::perm_options::add
       );
     }
-#endif
 
     int_between_f(vars, "fec_percentage", stream.fec_percentage, {0, 255});
     int_between_f(vars, "pacing_max_bitrate_kbps", stream.pacing_max_bitrate_kbps, {0, 10000000});
@@ -2379,12 +1738,6 @@ namespace config {
     // while Steam's parser enforces the Linux Steam-only policy.
     managed_app_focus::settings = managed_app_focus::parse_policy(vars);
     config::apply_steam(vars);
-#ifdef __linux__
-    config::apply_lutris(vars);
-#endif
-#ifdef _WIN32
-    config::apply_playnite(vars);
-#endif
 
     auto it = vars.find("flags"s);
     if (it != std::end(vars)) {
@@ -2448,17 +1801,6 @@ namespace config {
       vars.erase(ui_only_key);
     }
 
-#ifdef _WIN32
-    platf::hotkey::update_end_stream_hotkey(
-      video.dd.end_stream_hotkey,
-      video.dd.end_stream_hotkey_modifiers
-    );
-    platf::hotkey::update_restore_hotkey(
-      video.dd.snapshot_restore_hotkey,
-      video.dd.snapshot_restore_hotkey_modifiers
-    );
-#endif
-
     if (sunshine.min_log_level <= 3) {
       for (auto &[var, _] : vars) {
         std::cout << "Warning: Unrecognized configurable option ["sv << var << ']' << std::endl;
@@ -2472,17 +1814,10 @@ namespace config {
     // Publish only after parsing and apply_config side effects succeed. Reset
     // and failed applies leave the preceding completed settings visible.
     g_hardware_metrics_config.publish({sunshine.hardware_metrics, sunshine.hardware_metrics_interval});
-#ifdef __linux__
-    platf::rtx_hdr::notify_live_settings_changed();
-#endif
   }
 
   int parse(int argc, char *argv[]) {
     std::unordered_map<std::string, std::string> cmd_vars;
-#ifdef _WIN32
-    bool shortcut_launch = false;
-    bool service_admin_launch = false;
-#endif
 
     for (auto x = 1; x < argc; ++x) {
       auto line = argv[x];
@@ -2491,13 +1826,6 @@ namespace config {
         logging::print_help(*argv);
         return 1;
       }
-#ifdef _WIN32
-      else if (line == "--shortcut"sv) {
-        shortcut_launch = true;
-      } else if (line == "--shortcut-admin"sv) {
-        service_admin_launch = true;
-      }
-#endif
       else if (*line == '-') {
         if (*(line + 1) == '-') {
           sunshine.cmd.name = line + 2;
@@ -2543,9 +1871,6 @@ namespace config {
       // Create empty config file if it does not exist
       if (!fs::exists(sunshine.config_file)) {
         auto cfg_file = std::ofstream {sunshine.config_file};
-#ifdef _WIN32
-        cfg_file << "server_cmd = [{\"name\":\"Bubbles\",\"cmd\":\"bubbles.scr\",\"elevated\":false}]\n";
-#endif
       }
 
       // Read config file
@@ -2575,66 +1900,9 @@ namespace config {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     }
 
-#ifdef _WIN32
-    // UCRT64 raises an access denied exception if launching from the shortcut
-    // as non-admin and the config folder is not yet present; we can defer
-    // so that service instance will do the work instead.
-
-    if (!config_loaded && !shortcut_launch) {
-      BOOST_LOG(fatal) << "To relaunch Apollo successfully, use the shortcut in the Start Menu. Do not run sunshine.exe manually."sv;
-      std::this_thread::sleep_for(10s);
-#else
     if (!config_loaded) {
-#endif
       return -1;
     }
-
-#ifdef _WIN32
-    // We have to wait until the config is loaded to handle these launches,
-    // because we need to have the correct base port loaded in our config.
-    // Exception: UCRT64 shortcut_launch instances may have no config loaded due to
-    // insufficient permissions to create folder; port defaults will be acceptable.
-    if (service_admin_launch) {
-      // This is a relaunch as admin to start the service
-      service_ctrl::start_service();
-
-      // Always return 1 to ensure Sunshine doesn't start normally
-      return 1;
-    }
-    if (shortcut_launch) {
-      if (!service_ctrl::is_service_running()) {
-        // If the service isn't running, relaunch ourselves as admin to start it
-        WCHAR executable[MAX_PATH];
-        GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
-
-        SHELLEXECUTEINFOW shell_exec_info {};
-        shell_exec_info.cbSize = sizeof(shell_exec_info);
-        shell_exec_info.fMask = SEE_MASK_NOASYNC | SEE_MASK_NO_CONSOLE | SEE_MASK_NOCLOSEPROCESS;
-        shell_exec_info.lpVerb = L"runas";
-        shell_exec_info.lpFile = executable;
-        shell_exec_info.lpParameters = L"--shortcut-admin";
-        shell_exec_info.nShow = SW_NORMAL;
-        if (!ShellExecuteExW(&shell_exec_info)) {
-          auto winerr = GetLastError();
-          BOOST_LOG(error) << "Failed executing shell command: " << winerr << std::endl;
-          return 1;
-        }
-
-        // Wait for the elevated process to finish starting the service
-        WaitForSingleObject(shell_exec_info.hProcess, INFINITE);
-        CloseHandle(shell_exec_info.hProcess);
-
-        // Wait for the UI to be ready for connections
-        service_ctrl::wait_for_ui_ready();
-      }
-
-      // Launch the web UI
-      launch_ui();
-
-      // Always return 1 to ensure Sunshine doesn't start normally
-      return 1;
-    }
-#endif
 
     return 0;
   }
@@ -2649,10 +1917,6 @@ namespace config {
     std::optional<std::string> g_exclusive_private_capture;
     std::uint64_t g_next_runtime_output_override_lease {0};
     std::uint64_t g_runtime_output_override_lease {0};
-#ifdef _WIN32
-    std::optional<std::string> g_deferred_virtual_output_name_override;
-    std::uint64_t g_deferred_virtual_output_override_lease {0};
-#endif
 
     // Runtime config override map applied on top of config file values (not persisted).
     // Used for per-application overrides so we can keep the effective config consistent
@@ -2711,34 +1975,6 @@ namespace config {
       g_base_adapter_config = adapter_config_from_vars(vars);
       g_base_adapter_config_valid = true;
     }
-
-#ifdef _WIN32
-    bool is_rtx_hdr_live_key(std::string_view key) {
-      return key == "rtx_hdr" ||
-             key == "rtx_hdr_sdr_brightness" ||
-             key == "rtx_hdr_contrast" ||
-             key == "rtx_hdr_saturation" ||
-             key == "rtx_hdr_middle_gray" ||
-             key == "rtx_hdr_peak_brightness";
-    }
-
-    bool rtx_hdr_live_overrides_changed(
-      const std::unordered_map<std::string, std::string> &before,
-      const std::unordered_map<std::string, std::string> &after
-    ) {
-      for (const auto key : {"rtx_hdr"sv, "rtx_hdr_sdr_brightness"sv, "rtx_hdr_contrast"sv, "rtx_hdr_saturation"sv, "rtx_hdr_middle_gray"sv, "rtx_hdr_peak_brightness"sv}) {
-        const auto before_it = before.find(std::string(key));
-        const auto after_it = after.find(std::string(key));
-        if (before_it == before.end() && after_it == after.end()) {
-          continue;
-        }
-        if (before_it == before.end() || after_it == after.end() || before_it->second != after_it->second) {
-          return true;
-        }
-      }
-      return false;
-    }
-#endif
 
     bool is_valid_override_key(const std::string_view key) {
       if (key.empty() || key.size() > 128) {
@@ -2841,38 +2077,9 @@ namespace config {
         "frame_limiter_disable_vsync",
 
         // Encoder tuning
-        "nvenc_preset",
-        "nvenc_twopass",
-        "nvenc_spatial_aq",
-        "nvenc_temporal_aq",
-        "nvenc_split_encode",
-        "nvenc_vbv_increase",
-        "nvenc_realtime_hags",
-        "nvenc_latency_over_power",
-        "nvenc_opengl_vulkan_on_dxgi",
-        "nvenc_h264_cavlc",
-        "qsv_preset",
-        "qsv_coder",
-        "qsv_slow_hevc",
-        "amd_usage",
-        "amd_rc",
-        "amd_qvbr_quality_level",
-        "amd_enforce_hrd",
-        "amd_quality",
-        "amd_preanalysis",
-        "amd_vbaq",
-        "amd_coder",
-        "amd_ltr_frames",
-        "amd_input_queue_size",
-        "amd_smart_access_video",
-        "amd_lowlatency_mode",
-        "amd_high_motion_quality_boost",
-        "amd_av1_screen_content",
-        "amd_av1_latency_mode",
         "vt_coder",
         "vt_software",
         "vt_realtime",
-        "vaapi_strict_rc_buffer",
         "vk_tune",
         "vk_rc_mode",
         "rtx_hdr",
@@ -2907,196 +2114,7 @@ namespace config {
              webrtc_stream::has_teardown_in_progress();
     }
 
-#ifdef _WIN32
-    bool is_virtual_output_override(const std::optional<std::string> &output_name) {
-      if (!output_name || output_name->empty()) {
-        return false;
-      }
-      if (VDISPLAY::is_virtual_display_selection(*output_name)) {
-        return true;
-      }
-      return VDISPLAY::is_virtual_display_output(*output_name);
-    }
-
-    struct deferred_virtual_output_reapply_worker_t {
-      // `worker` is declared last so its destructor requests stop and joins
-      // while the mutex/condition variable it uses are still alive.
-      std::mutex mutex;
-      std::condition_variable wake;
-      bool shutdown_requested {false};
-      std::jthread worker;
-
-      ~deferred_virtual_output_reapply_worker_t() {
-        {
-          std::lock_guard<std::mutex> lock(mutex);
-          shutdown_requested = true;
-          if (worker.joinable()) {
-            worker.request_stop();
-          }
-        }
-        wake.notify_all();
-        if (worker.joinable() && worker.get_id() != std::this_thread::get_id()) {
-          worker.join();
-        }
-      }
-    };
-
-    deferred_virtual_output_reapply_worker_t &deferred_virtual_output_reapply_worker() {
-      // Function-local lifetime ensures that the fallback destructor runs
-      // before configuration globals initialized during startup.
-      static deferred_virtual_output_reapply_worker_t worker;
-      return worker;
-    }
-
-    bool deferred_virtual_output_reapply_should_stop(
-      deferred_virtual_output_reapply_worker_t &worker,
-      std::stop_token stop_token
-    ) {
-      if (stop_token.stop_requested()) {
-        return true;
-      }
-      std::lock_guard<std::mutex> lock(worker.mutex);
-      return worker.shutdown_requested;
-    }
-
-    bool wait_for_deferred_virtual_output_reapply(
-      deferred_virtual_output_reapply_worker_t &worker,
-      std::stop_token stop_token,
-      std::chrono::steady_clock::duration delay
-    ) {
-      std::unique_lock<std::mutex> lock(worker.mutex);
-      worker.wake.wait_for(lock, delay, [&] {
-        return worker.shutdown_requested || stop_token.stop_requested();
-      });
-      return worker.shutdown_requested || stop_token.stop_requested();
-    }
-
-    void run_deferred_virtual_output_reapply_worker(
-      deferred_virtual_output_reapply_worker_t &worker,
-      std::stop_token stop_token
-    ) {
-      constexpr auto kPollInterval = std::chrono::milliseconds(250);
-      constexpr auto kIdleWakeInterval = std::chrono::hours(24);
-      // If we have any deferred display-helper APPLY work (e.g. resolution/HDR/exclusivity),
-      // ensure it runs before we force capture to reinit/retarget. Applying can itself cause
-      // a capture reinit, so order matters.
-      constexpr auto kPendingApplyMaxWait = std::chrono::seconds(8);
-
-      const auto cancelled = [&] {
-        return deferred_virtual_output_reapply_should_stop(worker, stop_token);
-      };
-
-      while (!cancelled()) {
-        try {
-          bool has_deferred_output = false;
-          {
-            std::shared_lock<std::shared_mutex> lock(g_output_override_mutex);
-            has_deferred_output = g_deferred_virtual_output_name_override &&
-                                  !g_deferred_virtual_output_name_override->empty();
-          }
-
-          if (!has_deferred_output) {
-            if (wait_for_deferred_virtual_output_reapply(worker, stop_token, kIdleWakeInterval)) {
-              return;
-            }
-            continue;
-          }
-
-          if (platf::is_lock_screen_active()) {
-            if (wait_for_deferred_virtual_output_reapply(worker, stop_token, kPollInterval)) {
-              return;
-            }
-            continue;
-          }
-
-          bool applied = false;
-          {
-            std::unique_lock<std::shared_mutex> lock(g_output_override_mutex);
-            if (!g_deferred_virtual_output_name_override || g_deferred_virtual_output_name_override->empty()) {
-              continue;
-            }
-            if (!platf::is_lock_screen_active()) {
-              g_runtime_output_name_override = g_deferred_virtual_output_name_override;
-              g_runtime_output_override_lease = g_deferred_virtual_output_override_lease;
-              g_deferred_virtual_output_name_override.reset();
-              g_deferred_virtual_output_override_lease = 0;
-              applied = true;
-            }
-          }
-
-          if (!applied) {
-            continue;
-          }
-
-          if (cancelled()) {
-            return;
-          }
-          BOOST_LOG(info) << "Lock screen cleared; applied deferred virtual output override.";
-
-          // Ensure any queued helper APPLY runs before we request capture reinit, otherwise
-          // we can retarget capture first and then deadlock when APPLY triggers a reinit.
-          if (display_helper_integration::has_pending_apply()) {
-            const auto deadline = std::chrono::steady_clock::now() + kPendingApplyMaxWait;
-            while (!cancelled() && display_helper_integration::has_pending_apply() &&
-                   std::chrono::steady_clock::now() < deadline) {
-              (void) display_helper_integration::apply_pending_if_ready(cancelled);
-              if (wait_for_deferred_virtual_output_reapply(worker, stop_token, kPollInterval)) {
-                return;
-              }
-            }
-            if (!cancelled() && display_helper_integration::has_pending_apply()) {
-              BOOST_LOG(warning) << "Deferred virtual output override applied, but deferred display-helper APPLY is still pending; proceeding with capture retarget.";
-            }
-          }
-
-          if (cancelled()) {
-            return;
-          }
-          if (mail::man) {
-            // -1 means "reinit only; keep display selection logic intact".
-            mail::man->event<int>(mail::switch_display)->raise(-1);
-            BOOST_LOG(info) << "Requested capture reinit after deferred virtual output override reapply.";
-          }
-        } catch (const std::exception &e) {
-          BOOST_LOG(error) << "Deferred virtual output reapply worker failed: " << e.what();
-          if (wait_for_deferred_virtual_output_reapply(worker, stop_token, kPollInterval)) {
-            return;
-          }
-        } catch (...) {
-          BOOST_LOG(error) << "Deferred virtual output reapply worker failed with an unknown exception.";
-          if (wait_for_deferred_virtual_output_reapply(worker, stop_token, kPollInterval)) {
-            return;
-          }
-        }
-      }
-    }
-
-    void schedule_deferred_virtual_output_reapply() {
-      auto &worker = deferred_virtual_output_reapply_worker();
-      {
-        std::lock_guard<std::mutex> lock(worker.mutex);
-        if (worker.shutdown_requested) {
-          return;
-        }
-        if (!worker.worker.joinable()) {
-          try {
-            worker.worker = std::jthread([&worker](std::stop_token stop_token) {
-              run_deferred_virtual_output_reapply_worker(worker, stop_token);
-            });
-          } catch (const std::system_error &e) {
-            BOOST_LOG(error) << "Unable to create deferred virtual output reapply worker: " << e.what();
-            return;
-          }
-        }
-      }
-      worker.wake.notify_all();
-    }
-#endif
-
     std::uint64_t set_runtime_output_name_override_impl(std::optional<std::string> output_name, std::optional<std::string> exclusive_private_capture = std::nullopt, bool replace_private_only = false) {
-#ifdef _WIN32
-      bool should_schedule_deferred_reapply = false;
-#endif
       std::uint64_t lease = 0;
 
       std::unique_lock<std::shared_mutex> lock(g_output_override_mutex);
@@ -3109,44 +2127,12 @@ namespace config {
       if (!output_name) {
         g_runtime_output_name_override.reset();
         g_runtime_output_override_lease = 0;
-#ifdef _WIN32
-        g_deferred_virtual_output_name_override.reset();
-        g_deferred_virtual_output_override_lease = 0;
-#endif
         return lease;
       }
 
-#ifdef _WIN32
-      // Lock screen can black out external outputs. Defer virtual override only when we
-      // have a usable physical fallback; otherwise keep virtual to avoid capture loss.
-      if (is_virtual_output_override(output_name) &&
-          platf::is_lock_screen_active() &&
-          VDISPLAY::has_active_physical_display()) {
-        if (!g_deferred_virtual_output_name_override || *g_deferred_virtual_output_name_override != *output_name) {
-          BOOST_LOG(info) << "Lock screen active; deferring virtual output override until unlock.";
-        }
-        g_deferred_virtual_output_name_override = std::move(output_name);
-        g_deferred_virtual_output_override_lease = lease;
-        g_runtime_output_name_override.reset();
-        g_runtime_output_override_lease = 0;
-        should_schedule_deferred_reapply = true;
-      } else {
-        g_runtime_output_name_override = std::move(output_name);
-        g_runtime_output_override_lease = lease;
-        g_deferred_virtual_output_name_override.reset();
-        g_deferred_virtual_output_override_lease = 0;
-      }
-#else
       g_runtime_output_name_override = std::move(output_name);
       g_runtime_output_override_lease = lease;
-#endif
 
-#ifdef _WIN32
-      lock.unlock();
-      if (should_schedule_deferred_reapply) {
-        schedule_deferred_virtual_output_reapply();
-      }
-#endif
       return lease;
     }
   }  // namespace
@@ -3182,12 +2168,7 @@ namespace config {
       if (name == adapter_pnp_id_key) {
         continue;
       }
-      base.insert_or_assign(
-        name,
-        name == "encoder" ?
-          std::string(amf::lifecycle::canonical_encoder_name(nvenc::canonical_encoder_name(value))) :
-          value
-      );
+      base.insert_or_assign(name, value);
     }
 
     const auto adapter_name = overrides.find(std::string(adapter_name_key));
@@ -3282,43 +2263,8 @@ namespace config {
       g_runtime_output_override_lease = 0;
       cleared = true;
     }
-#ifdef _WIN32
-    if (g_deferred_virtual_output_override_lease == lease) {
-      g_deferred_virtual_output_name_override.reset();
-      g_deferred_virtual_output_override_lease = 0;
-      cleared = true;
-    }
-#endif
     return cleared;
   }
-
-#ifdef _WIN32
-  void request_deferred_virtual_output_reapply_shutdown() {
-    auto &worker = deferred_virtual_output_reapply_worker();
-    {
-      std::lock_guard<std::mutex> lock(worker.mutex);
-      worker.shutdown_requested = true;
-      if (worker.worker.joinable()) {
-        worker.worker.request_stop();
-      }
-    }
-    worker.wake.notify_all();
-  }
-
-  void join_deferred_virtual_output_reapply_worker() {
-    request_deferred_virtual_output_reapply_shutdown();
-
-    auto &worker = deferred_virtual_output_reapply_worker();
-    std::jthread worker_to_join;
-    {
-      std::lock_guard<std::mutex> lock(worker.mutex);
-      worker_to_join = std::move(worker.worker);
-    }
-    if (worker_to_join.joinable()) {
-      worker_to_join.join();
-    }
-  }
-#endif
 
   runtime_output_override_lease_t replace_retained_private_capture(std::optional<std::string> physical_output) {
     return set_runtime_output_name_override_impl(std::move(physical_output), std::nullopt, true);
@@ -3345,10 +2291,8 @@ namespace config {
   void apply_config_now(const display_transition::before_mutation_f &before_display_mutation) {
     std::optional<int> live_fec_percentage;
     std::optional<bool> live_adaptive_pacing;
-#ifdef __APPLE__
     std::optional<int> live_macos_virtual_display_scale;
     std::optional<bool> live_macos_enable_discovery;
-#endif
     {
       // Ensure only one apply runs at a time and block session start/resume while applying.
       std::unique_lock<std::shared_mutex> write_gate(g_apply_gate);
@@ -3358,9 +2302,7 @@ namespace config {
         // Capture previous DD configuration state to detect any changes
         const auto prev_fec_percentage = stream.fec_percentage;
         const auto prev_host_adaptive_pacing = stream.host_adaptive_pacing;
-#ifdef __APPLE__
         const auto prev_enable_discovery = sunshine.enable_discovery;
-#endif
         const auto prev_dd_config_opt = video.dd.configuration_option;
       const auto prev_dd_resolution_opt = video.dd.resolution_option;
       const auto prev_dd_refresh_rate_opt = video.dd.refresh_rate_option;
@@ -3379,14 +2321,6 @@ namespace config {
       const auto prev_virtual_display_outputs = video.dd.virtual_display_outputs;
       const auto prev_dd_snapshot_exclude_devices = video.dd.snapshot_exclude_devices;
       const auto prev_dd_dummy_plug = video.dd.wa.dummy_plug_hdr10;
-#ifdef _WIN32
-      const auto prev_rtx_hdr_enabled = video.rtx_hdr.enabled;
-      const auto prev_rtx_hdr_sdr_brightness = video.rtx_hdr.sdr_brightness;
-      const auto prev_rtx_hdr_contrast = video.rtx_hdr.contrast;
-      const auto prev_rtx_hdr_saturation = video.rtx_hdr.saturation;
-      const auto prev_rtx_hdr_middle_gray = video.rtx_hdr.middle_gray;
-      const auto prev_rtx_hdr_peak_brightness = video.rtx_hdr.peak_brightness;
-#endif
       const auto prev_session_history_enabled = sunshine.session_history_enabled;
       const auto prev_realtime_stats_enabled = sunshine.realtime_stats_enabled;
       const auto prev_realtime_stats_poll_interval_ms = sunshine.realtime_stats_poll_interval_ms;
@@ -3421,19 +2355,6 @@ namespace config {
           logging::reconfigure_min_log_level(sunshine.min_log_level);
         }
 
-#ifdef _WIN32
-        const bool rtx_hdr_live_changed =
-          prev_rtx_hdr_enabled != video.rtx_hdr.enabled ||
-          prev_rtx_hdr_sdr_brightness != video.rtx_hdr.sdr_brightness ||
-          prev_rtx_hdr_contrast != video.rtx_hdr.contrast ||
-          prev_rtx_hdr_saturation != video.rtx_hdr.saturation ||
-          prev_rtx_hdr_middle_gray != video.rtx_hdr.middle_gray ||
-          prev_rtx_hdr_peak_brightness != video.rtx_hdr.peak_brightness;
-        if (rtx_hdr_live_changed) {
-          platf::rtx_hdr::notify_live_settings_changed();
-        }
-#endif
-
         // Persist snapshot exclusion devices to vibeshine_state.json so the display helper
         // can read them directly without depending on IPC from Sunshine.
         // This is done unconditionally to ensure the state file is always up-to-date.
@@ -3448,14 +2369,12 @@ namespace config {
         if (stream.host_adaptive_pacing != prev_host_adaptive_pacing) {
           live_adaptive_pacing = stream.host_adaptive_pacing;
         }
-#ifdef __APPLE__
         if (video.dd.virtual_display_scale_percent != prev_dd_virtual_display_scale_percent) {
           live_macos_virtual_display_scale = video.dd.virtual_display_scale_percent;
         }
         if (sunshine.enable_discovery != prev_enable_discovery) {
           live_macos_enable_discovery = sunshine.enable_discovery;
         }
-#endif
 
         // Check if any DD configuration changed and handle hot-apply when no active sessions
         using dd_cfg_e = config::video_t::dd_t::config_option_e;
@@ -3486,11 +2405,7 @@ namespace config {
       auto revert_after_configuration = [&](const display_transition::state_t &state) {
         stream::session::cleanup_reservation_t cleanup_reservation;
         BOOST_LOG(info) << "Hot-apply: DD configuration changed with no active sessions; reverting cached display state.";
-#ifdef _WIN32
-        display_helper_integration::revert(true, false, state.allow_disabled_recovery());
-#else
         display_helper_integration::revert();
-#endif
 
         if (state.allow_disabled_recovery()) {
           BOOST_LOG(info) << "Hot-apply: DD configuration changed to disabled.";
@@ -3516,14 +2431,12 @@ namespace config {
     if (live_adaptive_pacing) {
       stream::set_adaptive_pacing_for_sessions(*live_adaptive_pacing);
     }
-#ifdef __APPLE__
     if (live_macos_virtual_display_scale) {
       platf::macos_virtual_display::apply_scale_percent(*live_macos_virtual_display_scale);
     }
     if (live_macos_enable_discovery) {
       platf::publish::set_enabled(*live_macos_enable_discovery);
     }
-#endif
   }
 
   void set_runtime_config_overrides(std::unordered_map<std::string, std::string> overrides) {
@@ -3531,15 +2444,10 @@ namespace config {
     filtered.reserve(overrides.size());
 
     for (auto &[k, v] : overrides) {
-      auto normalized_key = nv::normalize_split_encode_key(std::move(k));
-      if (!is_valid_override_key(normalized_key) || !is_allowed_override_key(normalized_key)) {
+      if (!is_valid_override_key(k) || !is_allowed_override_key(k)) {
         continue;
       }
-      if (normalized_key == "encoder") {
-        v = std::string(nvenc::canonical_encoder_name(v));
-        v = std::string(amf::lifecycle::canonical_encoder_name(v));
-      }
-      filtered.emplace(std::move(normalized_key), std::move(v));
+      filtered.emplace(std::move(k), std::move(v));
     }
 
     const auto adapter_name = filtered.find("adapter_name");
@@ -3551,41 +2459,17 @@ namespace config {
       filtered.erase("adapter_pnp_id");
     }
 
-#ifdef _WIN32
-    bool rtx_hdr_live_changed = false;
-#endif
     {
       std::scoped_lock lk(g_runtime_overrides_mutex);
-#ifdef _WIN32
-      rtx_hdr_live_changed = rtx_hdr_live_overrides_changed(g_runtime_config_overrides, filtered);
-#endif
       g_runtime_config_overrides = std::move(filtered);
     }
-#ifdef _WIN32
-    if (rtx_hdr_live_changed) {
-      platf::rtx_hdr::notify_live_settings_changed();
-    }
-#endif
   }
 
   void clear_runtime_config_overrides() {
-#ifdef _WIN32
-    bool rtx_hdr_live_changed = false;
-#endif
     {
       std::scoped_lock lk(g_runtime_overrides_mutex);
-#ifdef _WIN32
-      rtx_hdr_live_changed = std::ranges::any_of(g_runtime_config_overrides, [](const auto &entry) {
-        return is_rtx_hdr_live_key(entry.first);
-      });
-#endif
       g_runtime_config_overrides.clear();
     }
-#ifdef _WIN32
-    if (rtx_hdr_live_changed) {
-      platf::rtx_hdr::notify_live_settings_changed();
-    }
-#endif
   }
 
   std::unordered_map<std::string, std::string> runtime_config_overrides_snapshot() {
@@ -3594,7 +2478,7 @@ namespace config {
   }
 
   bool has_runtime_config_override(std::string_view key) {
-    const auto normalized_key = nv::normalize_split_encode_key(std::string(key));
+    const auto normalized_key = std::string(key);
     if (!is_valid_override_key(normalized_key)) {
       return false;
     }
@@ -3603,7 +2487,7 @@ namespace config {
   }
 
   bool runtime_config_override_enabled(std::string_view key) {
-    const auto normalized_key = nv::normalize_split_encode_key(std::string(key));
+    const auto normalized_key = std::string(key);
     if (!is_valid_override_key(normalized_key)) {
       return false;
     }

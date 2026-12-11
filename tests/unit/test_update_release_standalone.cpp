@@ -1,7 +1,7 @@
 // Standalone compile-time proof: Release must retain all assert checks.
 #include <cassert>
 #if defined(NDEBUG)
-#error "Updater standalone regression assertions must remain active in Release"
+  #error "Updater standalone regression assertions must remain active in Release"
 #endif
 static_assert([] {
   int checks = 0;
@@ -14,22 +14,14 @@ static_assert([] {
 #include <cassert>
 #include <iostream>
 #ifdef NDEBUG
-#error Release selection regression checks require assertions enabled.
+  #error Release selection regression checks require assertions enabled.
 #endif
 using nlohmann::json;
 std::string platform_package() {
-#ifdef _WIN32
-  return "SunshineEnhancedSetup.exe";
-#elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
   return "SunshineEnhanced-macOS-arm64.dmg";
 #else
   return "SunshineEnhanced-macOS-x86_64.dmg";
-#endif
-#elif defined(__aarch64__)
-  return "sunshine-enhanced-2.0.0-1-aarch64.pkg.tar.zst";
-#else
-  return "sunshine-enhanced-2.0.0-1-x86_64.pkg.tar.zst";
 #endif
 }
 json release(std::string tag, bool pre = false) { return {{"tag_name",tag},{"draft",false},{"prerelease",pre},{"assets",json::array({{{"name",platform_package()},{"state","uploaded"},{"size",100}}})}}; }
@@ -195,32 +187,17 @@ int main() {
   invalid_revision["nightly_metadata"]["nightly_sequence"]=20261011;
   assert(select(json::array({invalid_revision}),"2.0.0",true).is_null());
   auto published=release("2.0.0");
-#ifdef _WIN32
-  published["assets"][0]["name"]="SunshineEnhancedSetup-v2.0.0.exe";
-#endif
   assert(select(json::array({published}),"1.18.4-stable.4",false)["tag_name"]=="2.0.0");
   auto wrong_platform=release("9.0.0");
-#ifdef _WIN32
-  wrong_platform["assets"][0]["name"]="sunshine-enhanced-fixture-x86_64.pkg.tar.zst";
-#else
   wrong_platform["assets"][0]["name"]="SunshineEnhancedSetup.exe";
-#endif
   assert(select(json::array({wrong_platform}),"1.0.0",true).is_null());
-#ifndef _WIN32
   auto wrong_arch=release("9.0.0");
-#if defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
   wrong_arch["assets"][0]["name"]="SunshineEnhanced-macOS-x86_64.dmg";
 #else
   wrong_arch["assets"][0]["name"]="SunshineEnhanced-macOS-arm64.dmg";
 #endif
-#elif defined(__x86_64__)
-  wrong_arch["assets"][0]["name"]="sunshine-enhanced-fixture-aarch64.pkg.tar.zst";
-#else
-  wrong_arch["assets"][0]["name"]="sunshine-enhanced-fixture-x86_64.pkg.tar.zst";
-#endif
   assert(select(json::array({wrong_arch}),"1.0.0",true).is_null());
-#endif
   auto bad=daily("11"); bad["nightly_metadata"]["source_commit"]="bad";
   auto draft=release("9.0.0"); draft["draft"]=true;
   auto incomplete=release("9.0.0"); incomplete["assets"][0]["state"]="new";

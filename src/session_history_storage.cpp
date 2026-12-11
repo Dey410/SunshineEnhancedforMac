@@ -17,11 +17,6 @@
 #include "session_history_storage_diagnostics.h"
 #include "utility.h"
 
-#ifdef _WIN32
-  #include <winsock2.h>
-  #include <AclAPI.h>
-#endif
-
 namespace session_history::storage {
   namespace {
 
@@ -418,116 +413,6 @@ namespace session_history::storage {
   }
 
   void tighten_history_db_permissions(const std::filesystem::path &db_path) {
-#ifdef _WIN32
-    auto apply_windows_permissions = [&](const std::filesystem::path &path, bool directory) {
-      std::error_code ec;
-      if (!std::filesystem::exists(path, ec) || ec) {
-        return;
-      }
-
-      SID_IDENTIFIER_AUTHORITY nt_authority = SECURITY_NT_AUTHORITY;
-      PSID admin_sid = nullptr;
-      PSID system_sid = nullptr;
-      if (!AllocateAndInitializeSid(&nt_authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
-                                    0, 0, 0, 0, 0, 0, &admin_sid)) {
-        diagnostics::warning() << "session_history: failed to allocate Administrators SID for " << path.string();
-        return;
-      }
-      auto free_admin_sid = util::fail_guard([admin_sid]() {
-        FreeSid(admin_sid);
-      });
-
-      if (!AllocateAndInitializeSid(&nt_authority, 1, SECURITY_LOCAL_SYSTEM_RID,
-                                    0, 0, 0, 0, 0, 0, 0, &system_sid)) {
-        diagnostics::warning() << "session_history: failed to allocate SYSTEM SID for " << path.string();
-        return;
-      }
-      auto free_system_sid = util::fail_guard([system_sid]() {
-        FreeSid(system_sid);
-      });
-
-      HANDLE token = nullptr;
-      std::vector<unsigned char> token_user_buffer;
-      PSID current_user_sid = nullptr;
-      if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        auto close_token = util::fail_guard([token]() {
-          CloseHandle(token);
-        });
-
-        DWORD token_user_size = 0;
-        (void) GetTokenInformation(token, TokenUser, nullptr, 0, &token_user_size);
-        if (token_user_size > 0) {
-          token_user_buffer.resize(token_user_size);
-          if (GetTokenInformation(token, TokenUser, token_user_buffer.data(), token_user_size, &token_user_size)) {
-            auto *token_user = reinterpret_cast<TOKEN_USER *>(token_user_buffer.data());
-            if (token_user && IsValidSid(token_user->User.Sid)) {
-              current_user_sid = token_user->User.Sid;
-            }
-          }
-        }
-      }
-
-      std::vector<EXPLICIT_ACCESSW> access(2);
-      access[0].grfAccessPermissions = GENERIC_ALL;
-      access[0].grfAccessMode = SET_ACCESS;
-      access[0].grfInheritance = directory ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE;
-      access[0].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-      access[0].Trustee.TrusteeType = TRUSTEE_IS_GROUP;
-      access[0].Trustee.ptstrName = static_cast<LPWSTR>(admin_sid);
-
-      access[1].grfAccessPermissions = GENERIC_ALL;
-      access[1].grfAccessMode = SET_ACCESS;
-      access[1].grfInheritance = directory ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE;
-      access[1].Trustee.TrusteeForm = TRUSTEE_IS_SID;
-      access[1].Trustee.TrusteeType = TRUSTEE_IS_USER;
-      access[1].Trustee.ptstrName = static_cast<LPWSTR>(system_sid);
-
-      if (current_user_sid &&
-          !EqualSid(current_user_sid, admin_sid) &&
-          !EqualSid(current_user_sid, system_sid)) {
-        EXPLICIT_ACCESSW current_user_access {};
-        current_user_access.grfAccessPermissions = GENERIC_ALL;
-        current_user_access.grfAccessMode = SET_ACCESS;
-        current_user_access.grfInheritance = directory ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE;
-        current_user_access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        current_user_access.Trustee.TrusteeType = TRUSTEE_IS_USER;
-        current_user_access.Trustee.ptstrName = static_cast<LPWSTR>(current_user_sid);
-        access.push_back(current_user_access);
-      }
-
-      PACL raw_acl = nullptr;
-      DWORD acl_status = SetEntriesInAclW(static_cast<ULONG>(access.size()), access.data(), nullptr, &raw_acl);
-      if (acl_status != ERROR_SUCCESS) {
-        diagnostics::warning() << "session_history: SetEntriesInAclW failed for " << path.string()
-                               << " (error=" << acl_status << ")";
-        return;
-      }
-      auto free_acl = util::fail_guard([raw_acl]() {
-        LocalFree(raw_acl);
-      });
-
-      DWORD sec_status = SetNamedSecurityInfoW(
-        const_cast<LPWSTR>(path.c_str()),
-        SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-        nullptr,
-        nullptr,
-        raw_acl,
-        nullptr);
-      if (sec_status != ERROR_SUCCESS) {
-        diagnostics::warning() << "session_history: SetNamedSecurityInfoW failed for " << path.string()
-                               << " (error=" << sec_status << ")";
-      }
-    };
-
-    const auto parent_path = db_path.parent_path();
-    if (!parent_path.empty() && parent_path.filename() == "session_history") {
-      apply_windows_permissions(parent_path, true);
-    }
-    apply_windows_permissions(db_path, false);
-    apply_windows_permissions(db_path.string() + "-wal", false);
-    apply_windows_permissions(db_path.string() + "-shm", false);
-#else
     const auto apply_posix_permissions = [&](const std::filesystem::path &path) {
       std::error_code ec;
       if (!std::filesystem::exists(path, ec) || ec) {
@@ -562,7 +447,6 @@ namespace session_history::storage {
     apply_posix_permissions(db_path);
     apply_posix_permissions(db_path.string() + "-wal");
     apply_posix_permissions(db_path.string() + "-shm");
-#endif
   }
 
   bool open_write_db(const std::string &db_path, db_ptr &out_db) {

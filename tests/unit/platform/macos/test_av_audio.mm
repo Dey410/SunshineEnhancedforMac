@@ -2,15 +2,14 @@
  * @file tests/unit/platform/macos/test_av_audio.mm
  * @brief Platform-audio-independent AV buffer policy tests.
  */
-#ifdef __APPLE__
 
-  #include "../../../tests_common.h"
+#include "../../../tests_common.h"
 
-  #include <src/platform/macos/av_audio_policy.h>
+#include <src/platform/macos/av_audio_policy.h>
 
-  #include <array>
-  #include <chrono>
-  #include <numeric>
+#include <array>
+#include <chrono>
+#include <numeric>
 
 using namespace platf::av_audio_policy;
 
@@ -209,4 +208,3 @@ TEST(AVAudioLossReporter, ReportClearsThePendingLoss) {
   EXPECT_FALSE(reporter.add(0, start + std::chrono::seconds {2}));
 }
 
-#endif  // __APPLE__

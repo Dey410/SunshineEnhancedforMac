@@ -33,18 +33,6 @@
 #include "steam_process_tracker.h"
 #include "utility.h"
 
-#ifdef _WIN32
-  #include "platform/windows/virtual_display.h"
-  #include "tools/playnite_launcher/lossless_scaling.h"
-  #include "platform/windows/dualsense_usbip_gamepad.h"
-
-namespace VDISPLAY {
-  enum class DRIVER_STATUS;
-  enum class DRIVER_SELECTION;
-}
-
-#endif
-
 #include "legacy_generated_app_identities.h"
 
 namespace bp = boost_process_shim;
@@ -52,19 +40,6 @@ namespace bp = boost_process_shim;
 
 namespace proc {
   using file_t = util::safe_ptr_v2<FILE, int, fclose>;
-
-#ifdef _WIN32
-  extern std::atomic<VDISPLAY::DRIVER_STATUS> vDisplayDriverStatus;
-  extern std::atomic<VDISPLAY::DRIVER_SELECTION> vDisplayDriverSelection;
-  struct vdisplay_driver_status_snapshot_t {
-    VDISPLAY::DRIVER_STATUS status;
-    VDISPLAY::DRIVER_SELECTION selection;
-  };
-  vdisplay_driver_status_snapshot_t vDisplayDriverStatusSnapshot();
-  void setVDisplayDriverStatus(VDISPLAY::DRIVER_STATUS status);
-  void setVDisplayDriverStatus(VDISPLAY::DRIVER_STATUS status, VDISPLAY::DRIVER_SELECTION selection);
-  void initVDisplayDriver();
-#endif
 
   struct active_session_guard_t {
     bool has_active_app {false};
@@ -74,19 +49,6 @@ namespace proc {
     std::uint64_t normal_vdd_identity_token {0};
     std::chrono::steady_clock::time_point launch_started_at {};
   };
-
-#ifdef _WIN32
-  struct running_app_state_t {
-    bool has_active_app {false};
-    bool trackable {false};
-    bool uses_playnite {false};
-    std::string playnite_id;
-    std::string name;
-    std::string command;
-    std::string working_dir;
-    uint32_t root_pid {0};
-  };
-#endif
 
   class proc_t {
   public:
@@ -155,20 +117,9 @@ namespace proc {
     bool is_launch_deferred() const;
     bool has_trackable_running_app() const;
     bool foreground_window_matches_running_app();
-#ifdef _WIN32
-    running_app_state_t running_app_state() const;
-    bool running_app_contains_pid(uint32_t pid);
-#endif
 
     // Hot-update app list and environment without disrupting a running app
     void update_apps(std::vector<ctx_t> &&apps, bp::environment &&env);
-#if defined(_WIN32) || defined(__linux__)
-    bool update_active_app_live_rtx_hdr_overrides(const std::string &app_uuid);
-    bool update_active_app_live_rtx_hdr_overrides(
-      const std::string &app_uuid,
-      const std::unordered_map<std::string, std::string> &rtx_hdr_overrides
-    );
-#endif
 
     // Helpers for parse/refresh to extract newly parsed state without exposing internals
     std::vector<ctx_t> release_apps();
@@ -180,9 +131,6 @@ namespace proc {
     friend void refresh(const std::string &file_name, bool needs_terminate);
     catalog::state_view_t catalog_state();
     int launch_app_commands(bool stream_lifecycle_lock_held, bool config_read_gate_held = false);
-#if defined(_WIN32) || defined(__linux__)
-    void run_steam_big_picture(platf::steam::stream_ui::action action);
-#endif
 
     std::atomic<int> _app_id {0};
     std::string _app_name;
@@ -208,9 +156,6 @@ namespace proc {
 
     std::unique_ptr<managed_app_focus::session> _app_focus;
     platf::steam::stream_ui::session _steam_big_picture;
-#ifdef _WIN32
-    std::optional<DWORD> _steam_big_picture_windows_session;
-#endif
     platf::steam::lifecycle::tracker _steam_tracker;
     std::shared_ptr<platf::steam::lifecycle::process_controller> _steam_process_controller;
     bool _steam_tracking_active {false};
@@ -218,39 +163,13 @@ namespace proc {
     std::chrono::steady_clock::time_point _steam_tracking_deadline {};
     std::chrono::steady_clock::time_point _steam_last_tracking_poll {};
 
-#ifdef _WIN32
-    std::atomic_bool _deferred_launch {false};
-    std::chrono::steady_clock::time_point _dualsense_ready_deadline {};
-    bool _lossless_should_start_support {false};
-    playnite_launcher::lossless::lossless_scaling_app_metadata _lossless_metadata {};
-#endif
-
     bp::child _process;
     bp::group _process_group;
-
-#ifdef _WIN32
-    std::shared_ptr<platf::dualsense_usbip_gamepad::session_scope> _dualsense_usbip_session;
-    GUID _virtual_display_guid {};
-    bool _virtual_display_active {false};
-    std::optional<config::runtime_output_override_lease_t> _runtime_output_override_lease;
-#endif
 
     file_t _pipe;
     std::vector<cmd_t>::const_iterator _app_prep_it;
     std::vector<cmd_t>::const_iterator _app_prep_begin;
 
-#ifdef _WIN32
-    void start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const playnite_launcher::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid);
-    void stop_lossless_scaling_support();
-
-    std::thread _lossless_thread;
-    std::atomic_bool _lossless_stop_requested {false};
-    std::mutex _lossless_mutex;
-    bool _lossless_profile_applied {false};
-    playnite_launcher::lossless::lossless_scaling_profile_backup _lossless_backup {};
-    std::string _lossless_last_install_dir;
-    std::string _lossless_last_exe_path;
-#endif
   };
 
   boost::filesystem::path
@@ -285,17 +204,6 @@ namespace proc {
    * @param exit_timeout The timeout to wait for the process group to gracefully exit.
    */
   void terminate_process_group(bp::child &proc, bp::group &group, std::chrono::seconds exit_timeout);
-
-#ifdef _WIN32
-  /** Mark an app-triggered display revert to run after the final stream ends. */
-  void defer_display_revert();
-
-  /** Consume a previously deferred app-triggered display revert exactly once. */
-  bool consume_deferred_display_revert();
-
-  /** Discard a deferred revert when a replacement app takes ownership of the display. */
-  void clear_deferred_display_revert();
-#endif
 
   extern proc_t proc;
 

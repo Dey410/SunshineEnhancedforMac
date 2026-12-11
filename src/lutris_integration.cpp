@@ -1,10 +1,6 @@
 #include "file_clock.h"
 #include "lutris_integration.h"
 
-#if defined(__linux__)
-  #include "provider_scan_protocol.h"
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -17,13 +13,6 @@
 #include <optional>
 #include <sqlite3.h>
 #include <string_view>
-
-#if defined(__linux__)
-  #include <fcntl.h>
-  #include <sys/types.h>
-  #include <sys/wait.h>
-  #include <unistd.h>
-#endif
 
 namespace platf::lutris {
   namespace {
@@ -102,44 +91,6 @@ namespace platf::lutris {
       hash_bytes(hash, error ? "unstatable" : file_clock::count_string(modified.time_since_epoch().count()));
     }
 
-#if defined(__linux__)
-    bool machine_host_mode() {
-      const auto *value = std::getenv("SUNSHINE_ENHANCED_MACHINE_HOST");
-      return value && *value;
-    }
-
-    std::shared_ptr<const provider_scan::lutris_catalog_t> machine_lutris_catalog() {
-      static std::mutex mutex;
-      static std::shared_ptr<const provider_scan::lutris_catalog_t> cached;
-      static std::chrono::steady_clock::time_point refreshed_at {};
-      static bool initialized = false;
-      constexpr auto cache_lifetime = std::chrono::seconds {2};
-      const auto now = std::chrono::steady_clock::now();
-      std::lock_guard lock {mutex};
-      if (!initialized || now - refreshed_at >= cache_lifetime) {
-        auto scanned = provider_scan::scan_lutris_session();
-        cached = scanned ? std::make_shared<const provider_scan::lutris_catalog_t>(std::move(*scanned)) : nullptr;
-        refreshed_at = now;
-        initialized = true;
-      }
-      return cached;
-    }
-
-    std::filesystem::path find_lutris_executable() {
-      const auto *path_value = std::getenv("PATH");
-      if (!path_value || !*path_value) return {};
-      std::string_view paths {path_value};
-      while (true) {
-        const auto separator = paths.find(':');
-        const auto directory = paths.substr(0, separator);
-        const auto candidate = (directory.empty() ? std::filesystem::current_path() : std::filesystem::path(directory)) / "lutris";
-        if (access(candidate.c_str(), X_OK) == 0) return candidate;
-        if (separator == std::string_view::npos) break;
-        paths.remove_prefix(separator + 1);
-      }
-      return {};
-    }
-#endif
   }  // namespace
 
   bool game_t::steam_backed() const {
@@ -147,52 +98,18 @@ namespace platf::lutris {
   }
 
   std::filesystem::path default_database_path() {
-#if defined(__linux__)
-    if (machine_host_mode()) return {};
-    const auto *xdg = std::getenv("XDG_DATA_HOME");
-    if (xdg && *xdg) {
-      const auto candidate = std::filesystem::path(xdg) / "lutris/pga.db";
-      std::error_code error;
-      if (std::filesystem::is_regular_file(candidate, error)) return candidate;
-    }
-    const auto *home = std::getenv("HOME");
-    if (home && *home) {
-      for (const auto &relative : {
-             std::filesystem::path(".local/share/lutris/pga.db"),
-             std::filesystem::path(".var/app/net.lutris.Lutris/data/lutris/pga.db")}) {
-        const auto candidate = std::filesystem::path(home) / relative;
-        std::error_code error;
-        if (std::filesystem::is_regular_file(candidate, error)) return candidate;
-      }
-    }
-#endif
     return {};
   }
 
   bool database_available() {
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_lutris_catalog();
-      return catalog && catalog->database_available;
-    }
-#endif
     return !default_database_path().empty();
   }
 
   bool discovery_ready() {
-#if defined(__linux__)
-    if (machine_host_mode()) return static_cast<bool>(machine_lutris_catalog());
-#endif
     return true;
   }
 
   std::vector<game_t> discover(const std::filesystem::path &requested_database) {
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_lutris_catalog();
-      return catalog && catalog->database_available ? catalog->games : std::vector<game_t> {};
-    }
-#endif
     const auto database_path = requested_database.empty() ? default_database_path() : requested_database;
     if (database_path.empty()) return {};
 
@@ -263,11 +180,6 @@ namespace platf::lutris {
 
   std::string launch_command(std::int64_t id) {
     if (id <= 0) return {};
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      return "/usr/libexec/vibeshine/sunshine-enhanced-session-exec lutris " + std::to_string(id);
-    }
-#endif
     return "lutris " + launch_uri(id);
   }
 
@@ -286,68 +198,11 @@ namespace platf::lutris {
   }
 
   bool executable_available() {
-#if defined(__linux__)
-    if (machine_host_mode()) {
-      const auto catalog = machine_lutris_catalog();
-      return catalog && catalog->executable_available;
-    }
-    return !find_lutris_executable().empty();
-#else
     return false;
-#endif
   }
 
   bool launch(std::int64_t id) {
-#if defined(__linux__)
-    const auto uri = launch_uri(id);
-    if (uri.empty()) return false;
-    const bool machine_host = machine_host_mode();
-    const auto executable = machine_host ? std::filesystem::path {} : find_lutris_executable();
-    if (!machine_host && executable.empty()) return false;
-
-    int error_pipe[2] {-1, -1};
-    if (pipe(error_pipe) != 0 || fcntl(error_pipe[1], F_SETFD, FD_CLOEXEC) == -1) {
-      if (error_pipe[0] >= 0) close(error_pipe[0]);
-      if (error_pipe[1] >= 0) close(error_pipe[1]);
-      return false;
-    }
-    const auto child = fork();
-    if (child < 0) {
-      close(error_pipe[0]);
-      close(error_pipe[1]);
-      return false;
-    }
-    if (child == 0) {
-      close(error_pipe[0]);
-      const auto grandchild = fork();
-      if (grandchild > 0) _exit(0);
-      if (grandchild < 0) {
-        const int error = errno;
-        const auto ignored = write(error_pipe[1], &error, sizeof(error));
-        (void) ignored;
-        _exit(127);
-      }
-      setsid();
-      if (machine_host) {
-        const auto id_string = std::to_string(id);
-        execl("/usr/libexec/vibeshine/sunshine-enhanced-session-exec", "sunshine-enhanced-session-exec", "lutris", id_string.c_str(), static_cast<char *>(nullptr));
-      } else {
-        execl(executable.c_str(), executable.c_str(), uri.c_str(), static_cast<char *>(nullptr));
-      }
-      const int error = errno;
-      const auto ignored = write(error_pipe[1], &error, sizeof(error));
-      (void) ignored;
-      _exit(127);
-    }
-    close(error_pipe[1]);
-    (void) waitpid(child, nullptr, 0);
-    int error = 0;
-    const auto bytes = read(error_pipe[0], &error, sizeof(error));
-    close(error_pipe[0]);
-    return bytes == 0;
-#else
     (void) id;
     return false;
-#endif
   }
 }  // namespace platf::lutris

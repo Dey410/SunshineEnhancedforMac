@@ -117,9 +117,9 @@ TEST(CapturePolicy, PersistentDisplayFailureBacksOffWithoutDelayingInitialRecove
 
 TEST(EncoderPolicy, SelectsFirstAvailableCapableEncoderWithoutHardwareProbe) {
   FakeEncoderProvider provider;
-  provider.values["nvenc"] = {false, true, true};
+  provider.values["videotoolbox"] = {false, true, true};
   provider.values["software"] = {true, true, false};
-  const std::array<std::string_view, 2> preference {"nvenc", "software"};
+  const std::array<std::string_view, 2> preference {"videotoolbox", "software"};
   EXPECT_EQ(video::policy::select_encoder(preference, {.hdr = true}, provider), "software");
 }
 

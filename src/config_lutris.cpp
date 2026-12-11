@@ -89,11 +89,7 @@ namespace config {
     consume_bool(vars, "lutris_autosync_remove_uninstalled", result.autosync_remove_uninstalled);
     consume_bool(vars, "lutris_include_steam", result.include_steam);
     parse_exclusions(vars, result);
-#if defined(__linux__)
-    return normalize_lutris_policy(std::move(result), true);
-#else
     return normalize_lutris_policy(std::move(result), false);
-#endif
   }
 
   void apply_lutris(std::unordered_map<std::string, std::string> &vars) {

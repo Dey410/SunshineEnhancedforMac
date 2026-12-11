@@ -43,12 +43,6 @@ namespace http {
   extern bool credentials_created_this_run;
   extern net::net_e origin_web_ui_allowed;
 
-#ifdef _WIN32
-  std::string shared_virtual_display_guid_snapshot();
-  // False preserves the existing owner while exact borrowers/probes drain.
-  bool set_shared_virtual_display_guid(std::string value);
-#endif
-
   // Update origin ACL from current config
   void refresh_origin_acl();
 

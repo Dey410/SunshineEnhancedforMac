@@ -5,11 +5,7 @@
 TEST(SteamConfig, DefaultsToOptInRecentSynchronizationOnBothPlatforms) {
   std::unordered_map<std::string, std::string> vars;
   const auto result = config::parse_steam(vars);
-#if defined(__linux__)
-  EXPECT_TRUE(result.enabled);
-#else
   EXPECT_FALSE(result.enabled);
-#endif
   EXPECT_FALSE(result.auto_sync);
   EXPECT_FALSE(result.big_picture_on_stream);
   EXPECT_FALSE(result.sync_all_installed);
@@ -31,11 +27,7 @@ TEST(SteamConfig, PreservesExplicitSyncOptIns) {
 TEST(SteamConfig, ParsesIndependentFlags) {
   std::unordered_map<std::string, std::string> vars {{"steam_enabled", "off"}, {"steam_auto_sync", "off"}};
   const auto result = config::parse_steam(vars);
-#if defined(__linux__)
-  EXPECT_TRUE(result.enabled);
-#else
   EXPECT_FALSE(result.enabled);
-#endif
   EXPECT_FALSE(result.auto_sync);
   EXPECT_TRUE(vars.empty());
 }

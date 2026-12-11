@@ -13,7 +13,7 @@ namespace {
 
   cache_key_t key(std::string adapter) {
     return {
-      .encoder_configuration = "encoder=nvenc|hevc=auto|av1=auto",
+      .encoder_configuration = "encoder=videotoolbox|hevc=auto|av1=auto",
       .adapter_identity = std::move(adapter),
       .adapter_identity_resolved = true,
     };

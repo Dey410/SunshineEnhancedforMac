@@ -43,23 +43,4 @@ namespace platf::provider_scan {
   std::optional<steam_catalog_t> decode_steam_catalog(std::string_view payload);
   std::optional<lutris_catalog_t> decode_lutris_catalog(std::string_view payload);
 
-#if defined(__linux__)
-  namespace detail {
-    struct capture_limits_t {
-      std::chrono::milliseconds timeout;
-      std::size_t maximum_bytes;
-    };
-
-    // Exposed for focused tests. Production callers use the fixed wrapper
-    // below, never a caller-controlled executable path.
-    std::optional<std::string> capture_command(
-      const std::filesystem::path &executable,
-      std::string_view verb,
-      capture_limits_t limits
-    );
-  }  // namespace detail
-
-  std::optional<steam_catalog_t> scan_steam_session();
-  std::optional<lutris_catalog_t> scan_lutris_session();
-#endif
 }  // namespace platf::provider_scan

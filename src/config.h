@@ -20,7 +20,6 @@
 #include "config_display_transition.h"
 #include "hardware_metrics_config.h"
 #include "input_session_config.h"
-#include "nvenc/nvenc_config.h"
 
 namespace config {
   constexpr int SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT = 4;
@@ -77,65 +76,12 @@ namespace config {
       std::optional<int> svtav1_preset;
     } sw;
 
-    nvenc::nvenc_config nv;
-    bool nv_realtime_hags;
-    bool nv_opengl_vulkan_on_dxgi;
-    bool nv_sunshine_high_power_mode;
-
-    struct {
-      int preset;
-      int multipass;
-      int h264_coder;
-      int aq;
-      int vbv_percentage_increase;
-      int split_encode_mode;
-    } nv_legacy;
-
-    struct {
-      std::optional<int> qsv_preset;
-      std::optional<int> qsv_cavlc;
-      bool qsv_slow_hevc;
-    } qsv;
-
-    struct {
-      std::optional<int> amd_usage_h264;
-      std::optional<int> amd_usage_hevc;
-      std::optional<int> amd_usage_av1;
-      std::optional<int> amd_rc_h264;
-      std::optional<int> amd_rc_hevc;
-      std::optional<int> amd_rc_av1;
-      std::optional<int> amd_qvbr_quality_level;
-      std::optional<int> amd_enforce_hrd;
-      std::optional<int> amd_quality_h264;  // nullopt = follow usage-preset default
-      std::optional<int> amd_quality_hevc;  // nullopt = follow usage-preset default
-      std::optional<int> amd_quality_av1;  // nullopt = follow usage-preset default
-      std::optional<int> amd_preanalysis;
-      std::optional<int> amd_vbaq;  // nullopt = follow usage-preset default
-      int amd_coder;
-      // Native AMF encoder (amdvce_experimental) tuning knobs.
-      int amd_ltr_frames;  // Long-term reference frames for RFI (0 = off)
-      int amd_input_queue_size;  // AMF input queue depth (0 = driver default)
-      // Curated tri-state native-AMF feature knobs. nullopt (auto) leaves the
-      // AMF driver default untouched; 1 forces the property on and 0 forces it
-      // off — both explicit values are applied and read back like any other.
-      std::optional<int> amd_smart_access_video;  // Multi-VCN encode (Smart Access Video): 1=on, 0=off
-      std::optional<int> amd_lowlatency_mode;  // AMF LOWLATENCY_MODE (H.264/HEVC): 1=on, 0=off
-      std::optional<int> amd_high_motion_quality_boost;  // High-motion quality boost: 1=on, 0=off
-      std::optional<int> amd_av1_screen_content;  // AV1 screen-content tools: 1=on, 0=off
-      std::optional<int> amd_av1_latency_mode;  // AV1 encoding-latency mode (0-3)
-      int amd_av1_tiles;  // Native AV1 tile override (0=auto; experimental 1/2/4)
-    } amd;
-
     struct {
       int vt_allow_sw;
       int vt_require_sw;
       int vt_realtime;
       int vt_coder;
     } vt;
-
-    struct {
-      bool strict_rc_buffer;
-    } vaapi;
 
     struct {
       int tune;  // 0=default, 1=hq, 2=ll, 3=ull, 4=lossless
@@ -557,9 +503,6 @@ namespace config {
 
   int parse(int argc, char *argv[]);
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
-#ifdef _WIN32
-  bool vulkan_hdr_layer_preference(std::string_view file_content);
-#endif
 
   /**
    * Merge one raw configuration layer into another while treating the Windows
@@ -623,10 +566,4 @@ namespace config {
   runtime_output_override_lease_t replace_retained_private_capture(std::optional<std::string> physical_output);
   bool clear_runtime_output_name_override_if_lease(runtime_output_override_lease_t lease);
 
-#ifdef _WIN32
-  // The lock-screen virtual-output retry worker is owned work.  Main stops
-  // and joins it before configuration, display-helper, and mail teardown.
-  void request_deferred_virtual_output_reapply_shutdown();
-  void join_deferred_virtual_output_reapply_worker();
-#endif
 }  // namespace config

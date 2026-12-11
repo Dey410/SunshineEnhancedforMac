@@ -81,29 +81,10 @@ extern "C" {
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
 #include "webrtc_stream.h"
-#ifdef _WIN32
-  #include "platform/windows/frame_limiter.h"
-  #include "platform/windows/display.h"
-  #include "platform/windows/ipc/misc_utils.h"
-  #include "platform/windows/misc.h"
-  #include "platform/windows/present_timing.h"
-  #include "platform/windows/virtual_display.h"
-  #include "platform/windows/virtual_display_cleanup.h"
-#elif defined(__linux__)
-  #include "platform/linux/frame_limiter.h"
-  #include "platform/linux/misc.h"
-  #include "platform/linux/routed_link.h"
-  #include "drm_timing_trace.h"
-  #include "platform/linux/private_display.h"
-  #include "platform/linux/wayland_hdr_compatibility.h"
-  #include "src/platform/linux/display_backend.h"
-#endif
-#ifdef __APPLE__
-  #include "mic_stream.h"
-  #include "platform/macos/virtual_display.h"
-  #include "platform/macos/virtual_microphone.h"
-  #include "usb_stream_tunnel.h"
-#endif
+#include "mic_stream.h"
+#include "platform/macos/virtual_display.h"
+#include "platform/macos/virtual_microphone.h"
+#include "usb_stream_tunnel.h"
 
 #define IDX_START_A 0
 #define IDX_START_B 1
@@ -284,62 +265,7 @@ namespace stream {
   namespace session {
   }
 
-#ifdef _WIN32
-  namespace {
-    std::atomic_uint64_t g_paused_display_cleanup_generation {0};
-
-    void schedule_paused_display_cleanup(
-      std::chrono::seconds timeout,
-      std::string reason,
-      bool enforce_display_restore,
-      std::optional<std::array<std::uint8_t, 16>> virtual_display_guid_bytes = std::nullopt
-    ) {
-      const auto generation = g_paused_display_cleanup_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-      const auto ticket = host_stream_control::request_ticket();
-      std::thread([timeout, generation, ticket, reason = std::move(reason), enforce_display_restore, virtual_display_guid_bytes]() {
-        std::this_thread::sleep_for(timeout);
-        host_stream_control::start_guard_t activity {ticket};
-        if (!activity) return;
-        session::cleanup_reservation_t cleanup_reservation;
-        std::unique_lock<std::mutex> lifecycle_lock(nvhttp::stream_lifecycle_mutex());
-
-        if (g_paused_display_cleanup_generation.load(std::memory_order_acquire) != generation) {
-          return;
-        }
-
-        if (session::has_shared_runtime_owner()) {
-          return;
-        }
-
-        if (proc::proc.current_app_id() <= 0) {
-          return;
-        }
-
-        BOOST_LOG(info) << "Display cleanup: paused stream timeout reached; removing virtual display(s) (reason="
-                        << reason << ").";
-        const auto cleanup = platf::virtual_display_cleanup::run(
-          "paused_session_timeout",
-          enforce_display_restore,
-          platf::virtual_display_cleanup::revert_order_t::remove_before_restore,
-          true,
-          virtual_display_guid_bytes,
-          platf::virtual_display_cleanup::idle_stream_cleanup_recovery_policy()
-        );
-        if (cleanup.helper_revert_dispatched) {
-          display_helper_integration::stop_watchdog();
-        }
-      }).detach();
-    }
-  }  // namespace
-#endif
-
   void cancel_paused_display_cleanup() {
-#ifdef _WIN32
-    g_paused_display_cleanup_generation.fetch_add(1, std::memory_order_acq_rel);
-    display_helper_integration::cancel_final_restore_display_removal();
-#elif defined(__linux__)
-    platf::linux_display::backend().cancel_scheduled_revert();
-#endif
   }
 
 #pragma pack(push, 1)
@@ -679,12 +605,10 @@ namespace stream {
 
     std::shared_ptr<input::input_t> input;
 
-#ifdef __APPLE__
     std::shared_ptr<void> macos_virtual_display;  ///< Keeps this stream's virtual display alive.
     config::video_t::virtual_display_layout_e macos_virtual_display_layout {};  ///< As the launch asked; Automatic is resolved when the display is made.
     std::optional<mic_stream::client_t> mic_client;  ///< The client's microphone, when it set one up.
     std::unique_ptr<mic_stream::registration_t> mic_registration;  ///< Plays the client's microphone, from start() to join().
-#endif
 
     std::thread audioThread;
     std::thread videoThread;
@@ -697,26 +621,16 @@ namespace stream {
 
     struct {
       std::string ping_payload;
-#ifdef __APPLE__
       // VoidLink's wired streaming: video goes over this USB channel instead of UDP.
       std::shared_ptr<usb_stream_tunnel::video_channel> direct_usb;
       // The channel fell behind and dropped video; only an IDR frame can resume it.
       std::atomic_bool direct_usb_waiting_idr {false};
-#endif
 
       std::uint32_t lowseq;
-#ifdef _WIN32
-      // The UDP sender owns this unwrapped clock for the lifetime of the session.
-      std::optional<std::int64_t> last_sent_rtp_tick;
-#endif
       udp::endpoint peer;
       // Send failure reporting is owned by the video broadcast thread.
       std::chrono::steady_clock::time_point next_send_failure_log {std::chrono::steady_clock::time_point::min()};
       std::uint64_t failed_video_frames_since_log {0};
-#ifdef _WIN32
-      // Owned by the video broadcast thread.
-      video_send_fallback_t send_fallback;
-#endif
 
       std::optional<crypto::cipher::gcm_t> cipher;
       std::uint64_t gcm_iv_counter;
@@ -800,10 +714,8 @@ namespace stream {
     std::string layout;
     int display_scale = 0;
     std::string client_address;
-#ifdef __APPLE__
     bool macos_virtual_display_active = false;
     std::shared_ptr<const std::atomic<std::int64_t>> mic_last_played_ns;
-#endif
     crypto::PERM permission;
 
     std::list<crypto::command_entry_t> do_cmds;
@@ -834,12 +746,6 @@ namespace stream {
       std::chrono::steady_clock::time_point start_time {std::chrono::steady_clock::now()};
     } stats;
 
-#if defined(_WIN32) || defined(__linux__)
-    struct {
-      bool active = false;
-      std::array<std::uint8_t, 16> guid_bytes {};
-    } virtual_display;
-#endif
   };
 
   /**
@@ -1071,7 +977,6 @@ namespace stream {
         info.display_scale = session->display_scale;
         info.client_address = session->client_address;
         info.stream_gpu_model = session->stream_gpu_model;
-#ifdef __APPLE__
         if (session->macos_virtual_display_active) {
           const int live_scale = platf::macos_virtual_display::active_scale_percent();
           if (live_scale > 0) {
@@ -1086,7 +991,6 @@ namespace stream {
             info.mic_active = now_ns >= ts && (now_ns - ts) <= window_ns;
           }
         }
-#endif
       }
       info.width = session->config.monitor.width;
       info.height = session->config.monitor.height;
@@ -1121,92 +1025,6 @@ namespace stream {
     }
     return result;
   }
-
-#ifdef _WIN32
-  struct deferred_stream_start_t {
-    std::optional<framegen::stream_start_policy_t> policy;
-  };
-
-  std::mutex &deferred_stream_start_mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  std::optional<deferred_stream_start_t> &deferred_stream_start_state() {
-    static std::optional<deferred_stream_start_t> state;
-    return state;
-  }
-
-  bool user_session_ready() {
-    HANDLE user_token = platf::dxgi::retrieve_users_token(false);
-    if (!user_token) {
-      return false;
-    }
-    CloseHandle(user_token);
-    return true;
-  }
-
-  bool rtsp_stream_start_actions_still_needed() {
-    return session::running_sessions.load(std::memory_order_acquire) != 0;
-  }
-
-  void defer_stream_start_actions(deferred_stream_start_t deferred) {
-    std::lock_guard<std::mutex> lock(deferred_stream_start_mutex());
-    deferred_stream_start_state() = std::move(deferred);
-  }
-
-  void clear_deferred_stream_start_actions() {
-    std::lock_guard<std::mutex> lock(deferred_stream_start_mutex());
-    deferred_stream_start_state().reset();
-  }
-
-  bool apply_deferred_stream_start_actions_if_ready() {
-    {
-      // The control-broadcast thread polls this every iteration at critical priority.
-      // Check the cheap flag before any syscall or the process-wide lifecycle gate so a
-      // long-running launch/teardown holding that gate cannot stall client input feedback.
-      // The authoritative re-check below still runs under the gate.
-      std::lock_guard<std::mutex> lock(deferred_stream_start_mutex());
-      if (!deferred_stream_start_state()) {
-        return false;
-      }
-    }
-
-    if (!user_session_ready()) {
-      return false;
-    }
-
-    return deferred_start::try_apply_with_lifecycle_gate(
-      nvhttp::stream_lifecycle_mutex(),
-      [&]() {
-        std::optional<deferred_stream_start_t> deferred;
-        {
-          std::lock_guard<std::mutex> lock(deferred_stream_start_mutex());
-          if (!deferred_stream_start_state()) {
-            return false;
-          }
-          deferred = std::move(deferred_stream_start_state());
-          deferred_stream_start_state().reset();
-        }
-
-        if (!rtsp_stream_start_actions_still_needed()) {
-          BOOST_LOG(debug) << "Stream-start actions skipped because no active RTSP stream remains.";
-          return false;
-        }
-
-        BOOST_LOG(info) << "Stream-start actions applied after user session became available.";
-        if (deferred->policy) {
-          platf::frame_limiter_streaming_start(
-            platf::frame_limiter_owner::rtsp,
-            *deferred->policy
-          );
-        }
-        session::start_shared_platform_if_needed();
-        return true;
-      }
-    );
-  }
-#endif
 
   session_t *control_server_t::get_session(const net::peer_t peer, uint32_t connect_data) {
     {
@@ -2373,13 +2191,6 @@ namespace stream {
         })
       }
 
-#ifdef _WIN32
-      if (session::running_sessions.load(std::memory_order_relaxed) > 0) {
-        (void) display_helper_integration::apply_pending_if_ready();
-        (void) apply_deferred_stream_start_actions_if_ready();
-      }
-#endif
-
       // Remote Input and Remote Monitor deliberately have no configured app
       // process. Keep the shared control server alive across both the gap
       // before RTSP publishes the session and the complete live transport.
@@ -2513,7 +2324,6 @@ namespace stream {
     }
   }
 
-#ifdef __APPLE__
   /**
    * @brief The receiver of every stream's microphone, which plays them into the virtual microphone.
    * @return The receiver; its socket is open while a stream that set up its microphone runs.
@@ -2559,7 +2369,6 @@ namespace stream {
     }
     return false;
   }
-#endif
 
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
@@ -2649,7 +2458,6 @@ namespace stream {
       if (!session) {
         continue;
       }
-#ifdef __APPLE__
       if (session->video.direct_usb) {
         const auto gate = usb_stream_tunnel::gate_video_frame(session->video.direct_usb->active(), session->video.direct_usb_waiting_idr, packet->is_idr());
         if (gate == usb_stream_tunnel::video_gate_e::stop) {
@@ -2661,7 +2469,6 @@ namespace stream {
           continue;
         }
       }
-#endif
       const auto packet_pop_timestamp = std::chrono::steady_clock::now();
       auto wire_state_it = wire_timeline_by_session.find(session);
       if (wire_state_it == wire_timeline_by_session.end()) {
@@ -2685,13 +2492,7 @@ namespace stream {
       }
 
       auto lowseq = session->video.lowseq;
-#ifdef _WIN32
-      auto &send_fallback = session->video.send_fallback;
-      const bool send_individually = send_fallback.send_individually(packet_pop_timestamp);
-      bool segmented_would_block = false;
-#else
       constexpr bool send_individually = false;
-#endif
       const auto send_cancelled = [&] {
         return shutdown_event->peek() || session->shutdown_event->peek() ||
                session->state.load(std::memory_order_acquire) == session::state_e::STOPPING;
@@ -2892,16 +2693,8 @@ namespace stream {
       BOOST_LOG(verbose) << "Generating "sv << fec_blocks_needed << " FEC blocks"sv;
 
       std::size_t frame_packets_accepted = 0;
-#ifdef _WIN32
-      std::int64_t frame_rtp_tick = 0;
-#endif
       const auto bytes_per_packet = blocksize + (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
       auto account_accepted_packets = util::fail_guard([&] {
-#ifdef _WIN32
-        if (frame_packets_accepted != 0) {
-          session->video.last_sent_rtp_tick = frame_rtp_tick;
-        }
-#endif
         // These counters feed session-history bitrate. Preserve actual socket
         // traffic even when only a prefix of the frame was accepted.
         session->stats.packets_sent.fetch_add(frame_packets_accepted, std::memory_order_relaxed);
@@ -2947,28 +2740,7 @@ namespace stream {
             wire_timeline_state.cached_link_bps = 0;
             wire_timeline_state.cached_interface_id = 0;
             wire_timeline_state.cached_link_alias = "unavailable";
-#ifdef _WIN32
-            platf::routed_link_info_t link_info;
-            wire_timeline_state.cached_link_bps = platf::routed_link_bps(session->localAddress, session->video.peer.address(), &link_info);
-            wire_timeline_state.cached_interface_id = link_info.luid;
-            if (!link_info.alias.empty()) {
-              wire_timeline_state.cached_link_alias = link_info.alias + " (ifType " + std::to_string(link_info.if_type) +
-                                                       ", transmit " + std::to_string(link_info.transmit_bps / 1'000'000) + " Mbps)";
-            }
-#elif defined(__linux__)
-            platf::routed_link_info_t link_info;
-            wire_timeline_state.cached_link_bps = platf::routed_link_bps(session->localAddress, session->video.peer.address(), &link_info);
-            wire_timeline_state.cached_interface_id = link_info.if_index;
-            if (!link_info.alias.empty()) {
-              wire_timeline_state.cached_link_alias = link_info.alias + " (transmit " + std::to_string(link_info.transmit_bps / 1'000'000) + " Mbps)";
-            }
-#endif
           }
-#ifdef _WIN32
-          link_interface_kind = "LUID";
-#elif defined(__linux__)
-          link_interface_kind = "ifindex";
-#endif
           const auto link_bps = pyrowave::bandwidth::pacing_link_bps(
             wire_timeline_state.cached_link_bps, session->config.monitor.pyrowave_peer_link_bps);
           const auto link_interface_id = wire_timeline_state.cached_interface_id;
@@ -3132,26 +2904,8 @@ namespace stream {
           packet->frame_timestamp = ratecontrol_next_frame_start;
           frame_is_dupe = true;
         }
-#ifdef _WIN32
-        else {
-          // WGC composition times sit on the virtual display's refresh grid.
-          // Place the frame by the game's present cadence now that ETW has
-          // had the encode time to deliver those presents.
-          packet->frame_timestamp = platf::dxgi::present_timing::refine_send_timestamp(*packet->frame_timestamp);
-        }
-        // A repeat sent during a capture stall can have a newer stamp than
-        // the recovered image's source time. Advance only the RTP wire clock
-        // in that case and keep the source stamp for timing diagnostics.
-        using rtp_tick = std::chrono::duration<std::int64_t, std::ratio<1, 90000>>;
-        frame_rtp_tick = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
-        if (session->video.last_sent_rtp_tick && frame_rtp_tick <= *session->video.last_sent_rtp_tick) {
-          frame_rtp_tick = *session->video.last_sent_rtp_tick + 1;
-        }
-        const auto timestamp = static_cast<std::uint32_t>(frame_rtp_tick);
-#else
         using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
         const uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
-#endif
 
         // PyroWave record framing: flag the shards that start with a record, where a
         // client that lost a record header resumes parsing.
@@ -3217,12 +2971,10 @@ namespace stream {
             session->localAddress,
           };
           batch_info.send_cancelled = send_cancelled;
-#ifdef __APPLE__
           // A direct USB stream has no UDP peer to fall back to.
           if (session->video.direct_usb) {
             batch_info.allow_fallback = false;
           }
-#endif
 
           size_t next_shard_to_send = 0;
 
@@ -3313,15 +3065,10 @@ namespace stream {
                 current_batch_size,
                 batch_info.allow_fallback,
                 [&] {
-#ifdef __APPLE__
                   if (session->video.direct_usb) {
                     return send_direct_usb_video(*session, shards, next_shard_to_send, current_batch_size);
                   }
-#endif
                   const bool sent = platf::send_batch(batch_info);
-#ifdef _WIN32
-                  segmented_would_block = batch_info.segmented_send_would_block;
-#endif
                   return sent;
                 },
                 [&](std::size_t y) {
@@ -3422,40 +3169,6 @@ namespace stream {
         }
 
         const auto send_complete_timestamp = std::chrono::steady_clock::now();
-#ifdef __linux__
-        {
-          const auto source_timestamp = packet->capture_timestamp.value_or(*packet->frame_timestamp);
-          const auto source_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                   source_timestamp.time_since_epoch()
-          ).count();
-          const auto send_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                 send_complete_timestamp.time_since_epoch()
-          ).count();
-          const auto wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                 std::chrono::system_clock::now().time_since_epoch()
-          ).count();
-          drm_timing_trace::write([&](auto &trace) {
-            trace << "kind=rtp frame=" << packet->frame_index();
-            if (frame_is_dupe) {
-              trace << " timestamp_source=synthetic synthetic_ns=" << source_ns;
-            } else if (packet->capture_timestamp) {
-              trace << " timestamp_source=drm raw_ns=" << source_ns;
-            } else {
-              trace << " timestamp_source=frame_fallback frame_ns=" << source_ns;
-            }
-            trace << " rtp=" << timestamp;
-            if (frame_is_dupe) {
-              // Duplicate packets have a synthetic RTP timestamp.
-            } else if (wire_timeline_state.previous_frame) {
-              trace << " previous_rtp=" << wire_timeline_state.previous_frame->rtp_timestamp
-                    << " delta=" << static_cast<std::uint32_t>(timestamp - wire_timeline_state.previous_frame->rtp_timestamp);
-            } else {
-              trace << " previous_rtp=none delta=none";
-            }
-            trace << " send_ns=" << send_ns << " wall_ns=" << wall_ns;
-          });
-        }
-#endif
         if (!frame_is_dupe) {
           const wire_timeline_frame_t current_wire_frame {
             .frame_index = packet->frame_index(),
@@ -3552,11 +3265,6 @@ namespace stream {
           wire_timeline_state.previous_frame = current_wire_frame;
         }
 
-#ifdef _WIN32
-        if (send_fallback.frame_sent(send_individually, std::chrono::steady_clock::now())) {
-          BOOST_LOG(info) << "Windows video UDP: individual sends recovered a frame after segmented sends would block"sv;
-        }
-#endif
         // Update per-session performance counters
         session->stats.frames_sent.fetch_add(1, std::memory_order_relaxed);
         session->stats.last_frame_index.store(packet->frame_index(), std::memory_order_relaxed);
@@ -3569,9 +3277,6 @@ namespace stream {
           auto &video = session->video;
           ++video.failed_video_frames_since_log;
           const auto now = std::chrono::steady_clock::now();
-#ifdef _WIN32
-          send_fallback.frame_failed(send_individually, segmented_would_block, now);
-#endif
           if (now >= video.next_send_failure_log) {
             const auto send_path = send_individually ? "individual"sv :
                                    e.used_fallback   ? "batch fallback"sv :
@@ -3590,9 +3295,6 @@ namespace stream {
           }
         }
       } catch (const std::exception &e) {
-#ifdef _WIN32
-        send_fallback.frame_failed(send_individually, false, std::chrono::steady_clock::now());
-#endif
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
         std::this_thread::sleep_for(100ms);
       }
@@ -3766,17 +3468,6 @@ namespace stream {
       return -1;
     }
 
-#ifdef _WIN32
-    // Windows IOCP receives don't make the socket nonblocking. Raw WSASendMsg()
-    // must return on buffer pressure so the broadcast thread can apply its
-    // retry deadline instead of waiting indefinitely inside the send call.
-    ctx.video_sock.native_non_blocking(true, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't make Video server nonblocking: "sv << ec.message();
-      return -1;
-    }
-#endif
-
     ctx.audio_sock.open(protocol, ec);
     if (ec) {
       BOOST_LOG(fatal) << "Couldn't open socket for Audio server: "sv << ec.message();
@@ -3790,15 +3481,6 @@ namespace stream {
 
       return -1;
     }
-
-#ifdef _WIN32
-    // Audio uses the same raw Winsock sender and bounded pressure retry.
-    ctx.audio_sock.native_non_blocking(true, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't make Audio server nonblocking: "sv << ec.message();
-      return -1;
-    }
-#endif
 
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
@@ -3937,7 +3619,6 @@ namespace stream {
     while_starting_do_nothing(session->state);
 
     auto ref = broadcast.ref();
-#ifdef __APPLE__
     if (session->video.direct_usb) {
       // Ends the USB writer when the stream ends, so VoidLink sees it end.
       auto close_usb = util::fail_guard([&]() {
@@ -3953,7 +3634,6 @@ namespace stream {
       video::capture(session->mail, std::move(capture_config), session);
       return;
     }
-#endif
     const auto ping_error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
     if (ping_error < 0) {
       return;
@@ -4027,11 +3707,7 @@ namespace stream {
 
     bool has_shared_runtime_owner(const shared_runtime_finalize_context_t &context) {
       return display_target::leases().protected_output() || has_capture_runtime_owner(context) ||
-#ifdef __linux__
-             remote_display_topology::instance().has_live_managed_client_identity();
-#else
              remote_display_topology::instance().managed_client_identity_count() != 0;
-#endif
     }
 
     void arm_shared_runtime_cleanup(
@@ -4057,39 +3733,9 @@ namespace stream {
       // Resume may reserve a normal identity that proc_t never received. End
       // every game role, including paused owners, while retaining monitor roles.
       topology.release_all_normal_game_identities();
-#ifdef _WIN32
-      // RTSP termination can leave WebRTC capture active on this exact GUID.
-      // Keep it for final idle cleanup until every capture owner has drained.
-      if (has_capture_runtime_owner()) {
-        return;
-      }
-
-      // Shared-mode displays have no normal identity token. Their exact GUID
-      // belongs to the stream runtime, not proc_t's unused display fields.
-      // Remove only that target; generic cleanup would also remove peers.
-      if (shared_runtime_virtual_display_guid_bytes) {
-        GUID guid {};
-        std::memcpy(&guid, shared_runtime_virtual_display_guid_bytes->data(), sizeof(guid));
-        const auto monitors = topology.protected_remote_monitor_client_ids();
-        const bool monitor_owned = std::any_of(monitors.begin(), monitors.end(), [&](const auto &uuid) {
-          const auto monitor_uuid = VDISPLAY::virtualDisplayUuidFromStableId(uuid);
-          return std::memcmp(&guid, monitor_uuid.b8, sizeof(guid)) == 0;
-        });
-        if (!monitor_owned) {
-          if (VDISPLAY::removeVirtualDisplay(guid)) {
-            shared_runtime_virtual_display_guid_bytes.reset();
-          } else {
-            BOOST_LOG(warning) << "Failed to remove the terminated game's virtual display.";
-          }
-        }
-      }
-#endif
     }
 
     void start_shared_platform_if_needed() {
-#ifdef _WIN32
-      display_helper_integration::cancel_final_restore_display_removal();
-#endif
       arm_shared_runtime_cleanup();
       shared_runtime_paused_restore_dispatched = false;
       if (shared_platform_started) {
@@ -4105,14 +3751,7 @@ namespace stream {
       const shared_runtime_finalize_context_t &context
     ) {
       auto &topology = remote_display_topology::instance();
-#ifdef __linux__
-      topology.release_idle_normal_game_identities(
-        proc::proc.current_app_id() > 0,
-        has_capture_runtime_owner(context)
-      );
-#else
       topology.release_drained_normal_game_identities();
-#endif
       nvhttp::reconcile_remote_monitor_owners();
       if (!shared_runtime_cleanup_armed) {
         return false;
@@ -4124,63 +3763,15 @@ namespace stream {
         context.force_display_revert_when_idle;
 
       const bool capture_runtime_owned = has_capture_runtime_owner(context);
-#ifdef _WIN32
-      // A paused app intentionally keeps its normal identity for Resume, but
-      // crash recovery has authority only while capture is live. Retire each
-      // drained normal-only worker at the final capture boundary. A Remote
-      // Monitor sharing that stable identity retains its worker, and any live
-      // or starting peer defers this boundary for every display.
-      const auto retiring_recovery_clients =
-        topology.idle_normal_game_recovery_client_ids(capture_runtime_owned);
-      for (const auto &client_uuid : retiring_recovery_clients) {
-        const auto recovery_uuid = VDISPLAY::virtualDisplayUuidFromStableId(client_uuid);
-        GUID recovery_guid {};
-        static_assert(sizeof(recovery_guid) == sizeof(recovery_uuid.b8));
-        std::memcpy(&recovery_guid, recovery_uuid.b8, sizeof(recovery_guid));
-        VDISPLAY::cancel_virtual_display_recovery_monitor(recovery_guid);
-      }
-      if (!retiring_recovery_clients.empty()) {
-        BOOST_LOG(info) << "Virtual display recovery: disengaged "
-                        << retiring_recovery_clients.size()
-                        << " paused normal-game monitor(s) at the final capture boundary.";
-      }
-#endif
 
-#ifdef __linux__
-      if (display_target::leases().protected_output() || capture_runtime_owned || topology.has_live_managed_client_identity()) {
-#else
       if (display_target::leases().protected_output() || capture_runtime_owned || topology.managed_client_identity_count() != 0) {
-#endif
-#ifdef _WIN32
-        // A normal game's reservation survives pause for Resume. Restoring the
-        // physical desktop must not release that reservation or finalize its
-        // platform lifetime. Remote Monitors (even on the same identity) and
-        // every live/startup/teardown capture owner remain protected.
-        if (!capture_runtime_owned && !shared_runtime_paused_restore_dispatched &&
-            proc::proc.current_app_id() > 0 && config::video.dd.config_revert_on_disconnect &&
-            topology.physical_display_restore_allowed()) {
-          shared_runtime_paused_restore_dispatched = display_helper_integration::revert(
-            true, false, false, nullptr,
-            display_helper_integration::RevertOwnershipPolicy::RetainPausedNormalGame
-          );
-        }
-#endif
         return false;
       }
 
       config::set_runtime_output_name_override(std::nullopt);
-#ifdef _WIN32
-      display_helper_integration::clear_pending_apply();
-      clear_deferred_stream_start_actions();
-#endif
 
       const bool is_paused = proc::proc.current_app_id() > 0;
-#ifdef _WIN32
-      const bool deferred_app_revert =
-        !is_paused && proc::consume_deferred_display_revert();
-#else
       constexpr bool deferred_app_revert = false;
-#endif
       // A restore is an asynchronous helper operation. It must keep the
       // virtual display alive while the helper restores the physical topology;
       // the teardown-only cleanup path removes it before any optional database
@@ -4195,94 +3786,12 @@ namespace stream {
       [[maybe_unused]] const bool keep_virtual_display_due_to_pause =
         is_paused && !display_restore_requested && paused_timeout_secs == 0;
 
-#ifdef _WIN32
-      // This path only runs once no shared runtime owner remains, so the
-      // stream has ended or entered pause/suspend. Crash recovery must not
-      // recreate a virtual display for that idle session, even when the
-      // display itself is kept for restore or later resume. Cancellation
-      // does not remove the VDD or latch shutdown; a later launch or resume
-      // arms a fresh worker.
-      static_assert(platf::virtual_display_cleanup::idle_stream_disengages_recovery_monitor(true));
-      VDISPLAY::cancel_all_virtual_display_recovery_monitors();
-      BOOST_LOG(info) << "Virtual display recovery: disengaged after final "
-                      << (is_paused ? "paused" : "ended")
-                      << " stream (reason=" << reason << ").";
-
-      if (delay_virtual_display_cleanup_due_to_pause) {
-        BOOST_LOG(info) << "Display cleanup: shared stream runtime paused with revert-on-disconnect disabled; "
-                        << "scheduling virtual display removal without display restore in " << paused_timeout_secs << "s.";
-        schedule_paused_display_cleanup(
-          std::chrono::seconds(paused_timeout_secs),
-          "shared_runtime_paused",
-          false,
-          shared_runtime_virtual_display_guid_bytes
-        );
-      } else if (keep_virtual_display_due_to_pause) {
-        BOOST_LOG(debug) << "Display cleanup: shared stream runtime is paused; keeping virtual display alive "
-                            "(config_revert_on_disconnect=false, paused timeout disabled).";
-      } else if (display_restore_requested) {
-        BOOST_LOG(info) << "Display restore: final stream ended; dispatching restore while keeping virtual display alive.";
-        const auto retention_policy = !is_paused && config::video.dd.remove_virtual_display_after_restore ?
-          display_helper_integration::FinalRestoreDisplayPolicy::RemoveAfterRestore :
-          display_helper_integration::FinalRestoreDisplayPolicy::Retain;
-        if (!display_helper_integration::revert(
-              true, false, false, nullptr,
-              display_helper_integration::RevertOwnershipPolicy::AllOwnersMustRelease,
-              retention_policy)) {
-          BOOST_LOG(debug) << "Display helper: restore dispatch failed after final stream; virtual display remains active.";
-        }
-      } else {
-        g_paused_display_cleanup_generation.fetch_add(1, std::memory_order_acq_rel);
-        const auto cleanup_reason =
-          is_paused ? "shared_runtime_paused" : reason;
-        (void) platf::virtual_display_cleanup::run(
-          cleanup_reason,
-          false,
-          platf::virtual_display_cleanup::revert_order_t::remove_before_restore,
-          true,
-          shared_runtime_virtual_display_guid_bytes,
-          platf::virtual_display_cleanup::idle_stream_cleanup_recovery_policy()
-        );
-        if (is_paused) {
-          BOOST_LOG(info) << "Display cleanup: shared stream runtime paused with revert-on-disconnect disabled; "
-                          << "removed virtual display(s) without restoring physical display configuration.";
-        }
-      }
-
-      VDISPLAY::restorePhysicalHdrProfiles();
-      if (!is_paused) {
-        platf::rtss_set_sync_limiter_override(std::nullopt);
-      }
-#elif defined(__linux__)
-      if (delay_virtual_display_cleanup_due_to_pause) {
-        BOOST_LOG(info) << "Linux private display: stream paused; scheduling output restore in "
-                        << paused_timeout_secs << "s.";
-        platf::linux_display::backend().schedule_revert(
-          std::chrono::seconds(paused_timeout_secs),
-          "paused-session timeout"
-        );
-      } else if (keep_virtual_display_due_to_pause) {
-        BOOST_LOG(debug) << "Linux private display: keeping the private output active for resume.";
-      } else {
-        if (config::video.dd.config_revert_delay.count() > 0) {
-          platf::linux_display::backend().schedule_revert(
-            config::video.dd.config_revert_delay,
-            "stream-end delay"
-          );
-        } else {
-          (void) platf::linux_display::backend().revert();
-        }
-      }
-#else
       if (display_restore_requested) {
         (void) display_helper_integration::revert();
       }
-#ifdef __APPLE__
       if (!is_paused || display_restore_requested) {
         platf::macos_virtual_display::end_pause_hold();
       }
-#endif
-#endif
 
       if (shared_platform_started) {
         platf::streaming_will_stop();
@@ -4356,7 +3865,6 @@ namespace stream {
       return session.remote_role == role && (!generation || session.remote_role_generation == *generation);
     }
 
-#ifdef __APPLE__
     // Remote Input and Remote Monitor streams drive the host's own displays, so a paused game's
     // virtual display must not keep those turned off underneath them.
     bool remote_stream_active(const session_t &except) {
@@ -4368,7 +3876,6 @@ namespace stream {
       }
       return false;
     }
-#endif
 
     void mark_client_disconnected(session_t &session) {
       session.client_disconnected.store(true, std::memory_order_release);
@@ -4416,9 +3923,9 @@ namespace stream {
       // Release input before any potentially hung capture joins.
       input::reset(session.input);
 
-      // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
-      // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
-      // The alternative is that Sunshine can never start another session until it's manually restarted.
+      // A wedged encoder or capture driver can deadlock these threads. If this happens, we will terminate
+      // ourselves and the service can restart. The alternative is that Sunshine can never start another
+      // session until it's manually restarted.
       // Name the join stage for the watchdog so a crash bundle says outright what hung
       // (e.g. vibeshine#187 took dump archaeology to learn it was the video thread).
       auto hung_stage = std::make_shared<std::atomic<const char *>>("video thread");
@@ -4444,7 +3951,6 @@ namespace stream {
       // Trapping on any of that is a false positive that would kill every other
       // live stream.
 
-#ifdef __APPLE__
       // Capture and input have stopped, so the virtual display (and turned-off displays) can go back,
       // unless the game is only paused: then they stay off, as on Windows, until it resumes. Not while
       // a Remote Input or Remote Monitor stream is still using the host's own displays.
@@ -4459,7 +3965,6 @@ namespace stream {
       }
       session.macos_virtual_display.reset();
       session.mic_registration.reset();
-#endif
 
       // Serialize client cleanup and shared runtime finalization with lifecycle transitions.
       std::unique_lock<std::mutex> lifecycle_lock(nvhttp::stream_lifecycle_mutex(), std::defer_lock);
@@ -4524,18 +4029,6 @@ namespace stream {
       const bool last_rtsp_session = --running_sessions == 0;
       host_stats::rtsp_session_ended();
       bool finalized_shared_runtime = false;
-#ifdef _WIN32
-      if (last_frame_limiter_session && !last_rtsp_session) {
-        // A deferred start must not apply a departed settings owner's policy
-        // while only secondary transports remain.
-        {
-          std::lock_guard lock(deferred_stream_start_mutex());
-          if (deferred_stream_start_state()) {
-            deferred_stream_start_state()->policy.reset();
-          }
-        }
-      }
-#endif
       if (last_rtsp_session) {
         webrtc_stream::set_rtsp_sessions_active(false);
         const bool rtsp_pending = rtsp_stream::has_pending_launch_or_startup();
@@ -4552,32 +4045,10 @@ namespace stream {
 #endif
         }
 
-#ifdef _WIN32
-        clear_deferred_stream_start_actions();
-        const session::shared_runtime_finalize_context_t finalize_context {
-          .ignore_current_rtsp_teardown = true,
-          .apply_deferred_config = false,
-          .virtual_display_guid_bytes = session.virtual_display.guid_bytes,
-        };
-        const bool shared_runtime_still_owned =
-          session::has_shared_runtime_owner(finalize_context);
-        if (proc::proc.current_app_id() > 0) {
-          platf::frame_limiter_streaming_suspend(platf::frame_limiter_owner::rtsp);
-        } else {
-          platf::frame_limiter_streaming_stop(
-            platf::frame_limiter_owner::rtsp,
-            shared_runtime_still_owned
-          );
-        }
-#else
-#ifdef __linux__
-        platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::rtsp);
-#endif
         const session::shared_runtime_finalize_context_t finalize_context {
           .ignore_current_rtsp_teardown = true,
           .apply_deferred_config = false,
         };
-#endif
         finalized_shared_runtime =
           session::finalize_shared_runtime_if_idle("rtsp_session_end", finalize_context);
       }
@@ -4611,7 +4082,6 @@ namespace stream {
       std::string resolved_connection_path;
       std::string resolved_layout;
       int resolved_display_scale = 0;
-#ifdef __APPLE__
       bool macos_vd_active = false;
       // Sunshine Enhanced's per-client virtual display, at the client's resolution and refresh rate. It
       // must exist before input and capture pick their display. Released in join(). Remote Monitor
@@ -4649,7 +4119,6 @@ namespace stream {
         );
         resolved_layout = "physical";
       }
-#endif
       {
         std::lock_guard lg {session.metadata_mutex};
         if (!resolved_connection_path.empty()) {
@@ -4658,9 +4127,7 @@ namespace stream {
         session.layout = resolved_layout;
         session.display_scale = resolved_display_scale;
         session.client_address = addr_string;
-#ifdef __APPLE__
         session.macos_virtual_display_active = macos_vd_active;
-#endif
       }
       session.input = input::alloc(session.mail, session.config.guide_button, session.config.gcpersist);
       input::update_guide_button_permissions(session.input, session.permission);
@@ -4692,14 +4159,6 @@ namespace stream {
       session.control.enet_recv_baseline = session.broadcast_ref->control_server._host->totalReceivedPackets;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
-#ifdef _WIN32
-      const auto stream_gpu_model = platf::dxgi::current_display_adapter_name();
-      {
-        std::lock_guard lg {session.metadata_mutex};
-        session.stream_gpu_model = stream_gpu_model;
-      }
-#endif
-
       // Insert this session into the session list
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
@@ -4718,7 +4177,6 @@ namespace stream {
         session.audio.peer.port(0);
       }
 
-#ifdef __APPLE__
       if (session.mic_client) {
         // Where encryption is mandatory, a client that won't encrypt its microphone goes unheard.
         if (!session.mic_client->key && net::encryption_mode_for_address(addr) == config::ENCRYPTION_MODE_MANDATORY) {
@@ -4732,7 +4190,6 @@ namespace stream {
           }
         }
       }
-#endif
 
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
@@ -4791,117 +4248,9 @@ namespace stream {
           }
           webrtc_stream::set_rtsp_sessions_active(true);
         }
-#if defined(_WIN32) || defined(__linux__)
-        if (first_frame_limiter_session) {
-          // Apply the stream-owned limiter independently of application launch.
-          std::optional<int> lossless_rtss_limit;
-          const bool using_lossless_provider = session.config.lossless_scaling_framegen &&
-                                               boost::iequals(session.config.frame_generation_provider, "lossless-scaling");
-          if (using_lossless_provider) {
-            if (session.config.lossless_scaling_rtss_limit && *session.config.lossless_scaling_rtss_limit > 0) {
-              lossless_rtss_limit = session.config.lossless_scaling_rtss_limit;
-            } else if (session.config.lossless_scaling_target_fps && *session.config.lossless_scaling_target_fps > 0) {
-              int computed = (int) std::lround(*session.config.lossless_scaling_target_fps * 0.5);
-              if (computed > 0) {
-                lossless_rtss_limit = computed;
-              }
-            }
-          }
-          // Keep the client stream cadence separate from its exact display-mode
-          // override so limiter providers preserve each without conflating them.
-          const auto policy = framegen::make_stream_start_policy({
-            .fps = session.stream_fps,
-            .fps_scaled = session.stream_fps_scaled,
-            .display_refresh_millihz = session.client_display_refresh_millihz,
-            .frame_generation_enabled = session.config.frame_generation_enabled,
-            .gen1_framegen_fix = session.config.gen1_framegen_fix,
-            .gen2_framegen_fix = session.config.gen2_framegen_fix,
-            .lossless_scaling_framegen = session.config.lossless_scaling_framegen,
-            .lossless_rtss_limit = lossless_rtss_limit,
-            .frame_generation_provider = session.config.frame_generation_provider,
-            .uses_virtual_display = session.virtual_display.active,
-            .capture_mode = config::video.capture,
-#ifdef _WIN32
-            .auto_capture_uses_wgc = platf::dxgi::should_use_wgc_default(),
-#else
-            .auto_capture_uses_wgc = false,
-#endif
-            .auto_virtual_framegen_limiter = config::frame_limiter.virtual_display_limiter_enabled(),
-            .virtual_display_refresh_multiplier = config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-            .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(session.config.monitor.vrr_low_latency),
-          });
-#ifdef _WIN32
-          const bool defer_stream_start = platf::is_running_as_system() && !user_session_ready();
-          if (defer_stream_start) {
-            deferred_stream_start_t deferred {.policy = policy};
-            defer_stream_start_actions(std::move(deferred));
-            BOOST_LOG(info) << "Stream-start actions deferred until user session is ready.";
-          } else {
-            clear_deferred_stream_start_actions();
-            platf::frame_limiter_streaming_start(
-              platf::frame_limiter_owner::rtsp,
-              policy
-            );
-            session::start_shared_platform_if_needed();
-          }
-#else
-          const auto color_mode = session.config.monitor.dynamicRange != 0 &&
-                                    !session.config.monitor.prefer_sdr_10bit &&
-                                    !session.config.monitor.force_sdr ?
-                                    platf::proton_color_mode::hdr :
-                                  session.config.monitor.dynamicRange != 0 &&
-                                    session.config.monitor.prefer_sdr_10bit &&
-                                    !session.config.monitor.force_sdr ?
-                                    platf::proton_color_mode::sdr10 :
-                                    platf::proton_color_mode::sdr;
-          const auto wayland_hdr_compatibility = platf::wayland_hdr_compatibility::resolve(
-            config::video.dd.wayland_hdr_compatibility,
-            platf::wayland_hdr_compatibility::selected_session_is_wayland(
-              window_system == window_system_e::WAYLAND
-            ),
-            color_mode == platf::proton_color_mode::hdr
-          );
-          if (config::video.dd.wayland_hdr_compatibility && !wayland_hdr_compatibility.enabled) {
-            if (color_mode == platf::proton_color_mode::sdr10) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: 10-bit SDR preferred.";
-            } else if (session.config.monitor.force_sdr) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: HDR disabled by the final session/display policy.";
-            } else if (wayland_hdr_compatibility.suppression_reason ==
-                       platf::wayland_hdr_compatibility::suppression_reason_e::not_wayland) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: the active session is not Wayland.";
-            } else {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: session resolved to SDR.";
-            }
-          }
-          platf::frame_limiter_streaming_start(
-            platf::frame_limiter_owner::rtsp,
-            policy,
-            {.color_mode = color_mode,
-             .wayland_hdr_compatibility = wayland_hdr_compatibility.enabled}
-          );
-          session::start_shared_platform_if_needed();
-#endif
-        }
-        if (first_rtsp_session && !first_frame_limiter_session) {
-#ifdef _WIN32
-          // A secondary client can be the first transport after suspension.
-          // Lease the retained policy without applying that client's settings,
-          // so app termination cannot restore it while this capture is active.
-          platf::frame_limiter_streaming_join(platf::frame_limiter_owner::rtsp);
-          if (platf::is_running_as_system() && !user_session_ready()) {
-            defer_stream_start_actions({});
-          } else {
-            session::start_shared_platform_if_needed();
-          }
-          #else
-          session::start_shared_platform_if_needed();
-          #endif
-        }
-#else
         if (first_rtsp_session) {
           session::start_shared_platform_if_needed();
         }
-#endif
         if (first_rtsp_session) {
           proc::proc.resume();
         }
@@ -4929,16 +4278,6 @@ namespace stream {
       if (first_rtsp_session) {
         system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
         update::on_stream_started();
-  #if defined(_WIN32)
-      // Notify only when neither virtual-gamepad backend is installed and usable.
-      try {
-        if (!platf::is_vigem_installed(nullptr) && !platf::is_virtual_gamepad_driver_available()) {
-          system_tray::update_tray_vigem_missing();
-        }
-      } catch (...) {
-        // best-effort: ignore any unexpected errors while checking
-      }
-  #endif
       }
 #endif
 
@@ -4989,25 +4328,6 @@ namespace stream {
         session->config.monitor.capture_target_valid = [hold = session->exact_target_hold] { return remote_session::exact_target_still_valid(hold); };
       }
       if (session->exact_monitor_target && !session->exact_target_hold) return nullptr;
-#if defined(_WIN32) || defined(__linux__)
-      if (launch_session.role == remote_session::role_e::game) {
-        const auto app = proc::proc.active_session_guard();
-        const auto token = launch_session.normal_vdd_identity_token != 0 ?
-                             launch_session.normal_vdd_identity_token :
-                             app.normal_vdd_identity_token;
-        const auto owner = launch_session.normal_vdd_identity_token != 0 ?
-                             (launch_session.normal_vdd_owner_uuid.empty() ? session->device_uuid : launch_session.normal_vdd_owner_uuid) :
-                             app.client_uuid;
-        if (token != 0) {
-          session->normal_display_capture = remote_display_topology::instance().retain_normal_game_capture(owner, token);
-          if (!session->normal_display_capture) {
-            throw std::runtime_error("The app's display ownership ended before capture could start");
-          }
-        } else if (remote_display_topology::instance().normal_game_release_pending()) {
-          throw std::runtime_error("The previous app's display is still being released");
-        }
-      }
-#endif
       session->input_only =
         launch_session.input_only || launch_session.role == remote_session::role_e::input;
       session->audio_disabled =
@@ -5041,16 +4361,6 @@ namespace stream {
                       << " source=" << static_cast<int>(session->config.monitor.capture_source)
                       << " output='" << session->config.monitor.capture_output.value_or(std::string {}) << "'.";
 
-#if defined(_WIN32) || defined(__linux__)
-      session->virtual_display.active = launch_session.virtual_display;
-#endif
-#ifdef _WIN32
-      session->virtual_display.guid_bytes = launch_session.virtual_display_guid_bytes;
-      if (session->virtual_display.active) {
-        VDISPLAY::setWatchdogFeedingEnabled(true);
-      }
-#endif
-
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback, platf::GAMEPAD_FEEDBACK_QUEUE_CAPACITY, false);
       session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
@@ -5065,7 +4375,6 @@ namespace stream {
       session->video.bitrate_events = mail->event<int>(mail::dynamic_bitrate);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
-#ifdef __APPLE__
       session->video.direct_usb = launch_session.direct_usb_video;
       session->macos_virtual_display_layout = launch_session.virtual_display_layout_override.value_or(config::video.virtual_display_layout);
       session->connection_path = launch_session.connection_path;
@@ -5081,7 +4390,6 @@ namespace stream {
         BOOST_LOG(info) << "Microphone: the client set up its microphone"sv << (mic.key ? ", encrypted"sv : ""sv);
         session->mic_client = std::move(mic);
       }
-#endif
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
         BOOST_LOG(info) << "Video encryption enabled"sv;
         session->video.cipher = crypto::cipher::gcm_t {

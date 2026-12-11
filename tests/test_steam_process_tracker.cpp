@@ -6,12 +6,6 @@
 #include <map>
 #include <vector>
 
-#ifdef _WIN32
-  #include <windows.h>
-#elif defined(__linux__)
-  #include <unistd.h>
-#endif
-
 namespace lifecycle = platf::steam::lifecycle;
 
 namespace {
@@ -284,24 +278,3 @@ TEST(SteamProcessTracker, RefusesToSignalWhenPidIdentityChanged) {
   EXPECT_TRUE(controller.signals.empty());
 }
 
-#ifdef _WIN32
-TEST(SteamProcessTracker, WindowsSnapshotIncludesCurrentProcessIdentity) {
-  const auto processes = lifecycle::snapshot_processes();
-  ASSERT_TRUE(processes.has_value());
-  const auto current = processes->processes.find(GetCurrentProcessId());
-  ASSERT_NE(current, processes->processes.end());
-  EXPECT_FALSE(current->second.executable.empty());
-  EXPECT_NE(current->second.start_time_ticks, 0U);
-}
-#endif
-
-#ifdef __linux__
-TEST(SteamProcessTracker, LinuxSnapshotIncludesCurrentUserProcess) {
-  const auto processes = lifecycle::snapshot_processes();
-  ASSERT_TRUE(processes.has_value());
-  const auto current = processes->processes.find(static_cast<lifecycle::process_id_t>(getpid()));
-  ASSERT_NE(current, processes->processes.end());
-  EXPECT_NE(current->second.start_time_ticks, 0U);
-  EXPECT_TRUE(processes->complete);
-}
-#endif

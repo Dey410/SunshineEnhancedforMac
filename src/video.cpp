@@ -39,13 +39,10 @@ extern "C" {
 #include "capture_recovery.h"
 #include "config.h"
 #include "display_device.h"
-#include "amf/amf_encoder.h"
-#include "amf/amf_lifecycle.h"
 #include "globals.h"
 #include "input.h"
 #include "input_geometry_policy.h"
 #include "logging.h"
-#include "nvenc/nvenc_base.h"
 #include "platform/common.h"
 #include "process.h"
 #include "pyrowave_host.h"
@@ -56,55 +53,7 @@ extern "C" {
 #include "video_policy.h"
 #include "webrtc_stream.h"
 
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-  #include "platform/linux/cuda.h"
-#endif
-#ifdef SUNSHINE_BUILD_DRM
-  #include "platform/linux/kmsgrab.h"
-#endif
-#ifdef __linux__
-  #include "platform/linux/rtx_hdr_runtime.h"
-#endif
-
-#ifdef __APPLE__
-  #include "src/platform/macos/misc.h"
-#endif
-
-#ifdef _WIN32
-  #include "src/platform/windows/capture_initialization.h"
-  #include "src/platform/windows/display.h"
-  #include "src/platform/windows/display_helper_integration.h"
-  #include "src/platform/windows/display_vram.h"
-  #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/rtx_hdr_runtime.h"
-  #include "src/platform/windows/virtual_display.h"
-  #include "uuid.h"
-
-  #include <AMF/core/Context.h>
-  #include <AMF/core/Debug.h>
-  #include <AMF/core/Factory.h>
-  #include <AMF/core/Trace.h>
-  #include <display_device/windows/win_api_recovery.h>
-
-  // These using-declarations must sit between the AMF headers above and
-  // hwcontext_amf.h below, and must stay outside the extern "C" block. hwcontext_amf.h
-  // refers to the AMF types unqualified, but the AMF headers that define them are C++
-  // (namespace amf), so they cannot be pulled in with C linkage. Do not reorder.
-  using amf::AMFContext;
-  using amf::AMFFactory;
-  using amf::AMF_MEMORY_TYPE;
-  using amf::AMF_SURFACE_FORMAT;
-  #include <libavutil/hwcontext_amf.h>
-
-extern "C" {
-  #include <libavutil/hwcontext_d3d11va.h>
-}
-
-namespace proc {
-  extern std::atomic<VDISPLAY::DRIVER_STATUS> vDisplayDriverStatus;
-  void initVDisplayDriver();
-}  // namespace proc
-#endif
+#include "src/platform/macos/misc.h"
 
 using namespace std::literals;
 
@@ -119,45 +68,70 @@ namespace video {
   }
 
   namespace {
-#ifdef _WIN32
-    void observe_recovery_capture_frame(const std::string &output, std::uint64_t instance) {
-      // A capture name is mutable: resolve it against the current Windows
-      // device list and let the observer accept only the exact leased ID.
-      capture_recovery::observe_frame_from_current_device_list(
-        capture_recovery::observations(),
-        output,
-        instance,
-        [] {
-          return display_helper_integration::enumerate_devices(
-            display_device::DeviceEnumerationDetail::Minimal
-          );
-        },
-        [](const auto &device) -> const std::string & { return device.m_display_name; },
-        [](const auto &device) -> const std::string & { return device.m_device_id; }
-      );
-    }
-#endif
 
-    // Serializes destruction of encode sessions (and, on Windows, the async release of shared
-    // D3D capture surfaces). When two clients share one capture target, a capture reinit makes
-    // both video threads tear down their NVENC session + D3D11 device at the same instant. Both
-    // devices have the same shared capture textures open, and the NVIDIA UMD's cross-device
-    // shared-resource dependency cleanup (DestroyDriverInstance) is not safe against a concurrent
-    // teardown of the other device: it faults walking freed dependency entries. Funnel all
-    // encoder teardown through this mutex so only one device is ever mid-destruction.
+    // Serializes destruction of encode sessions. When two clients share one capture target, a
+    // capture reinit makes both video threads tear down their encoder at the same instant while
+    // both still reference the same capture surfaces. Funnel all encoder teardown through this
+    // mutex so only one device is ever mid-destruction.
     std::mutex encode_session_teardown_mutex;
-    // A host restart is the recovery boundary after a vendor call times out.
-    // Detached watchdog workers can outlive ordinary static destruction during
-    // process shutdown. Deliberately give the runtime fence process lifetime.
-    auto &native_amf_lifecycle_gate = *new amf::lifecycle::native_runtime_gate_t();
 
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    // A failed native NVENC teardown leaves a live driver session referencing
-    // the quarantined CUDA/GL device. Refuse to create more native sessions in
-    // this process so repeated failures cannot exhaust the GPU's finite NVENC
-    // session capacity. FFmpeg NVENC remains a separate explicit choice.
-    std::atomic_bool native_nvenc_runtime_quarantined {false};
-#endif
+    // Executes potentially driver-blocking cleanup away from the caller. A timed
+    // out worker deliberately retains ownership of its resources until it exits;
+    // abandoning that session is safer than wedging the host process.
+    template<typename Work, typename Rep, typename Period>
+    bool run_with_timeout(Work &&work, std::chrono::duration<Rep, Period> timeout) {
+      // std::thread's constructor throws std::system_error when the OS cannot
+      // create a thread, and callers run inside a `noexcept` fail-guard
+      // destructor, where that would be an unconditional std::terminate. Keep the
+      // work in shared state so a failed thread launch can still fall back to the
+      // caller's own stack: the callable is moved into std::thread's shared state
+      // before it can throw, so it cannot be reused directly.
+      struct pending_work_t {
+        std::decay_t<Work> work;
+        std::promise<void> done;
+      };
+
+      auto pending = std::make_shared<pending_work_t>(
+        pending_work_t {std::forward<Work>(work), std::promise<void>()}
+      );
+      auto done_future = pending->done.get_future();
+
+      std::thread worker;
+      try {
+        worker = std::thread {
+          [pending]() mutable {
+            try {
+              pending->work();
+            } catch (...) {
+              // Cleanup is best-effort; completion still releases the waiter.
+            }
+            try {
+              pending->done.set_value();
+            } catch (...) {
+              // The waiter may already have abandoned the shared state.
+            }
+          }
+        };
+      } catch (...) {
+        // Thread exhaustion is a transient host condition, not a wedged driver.
+        // Running the cleanup here can block, but that is what every unbounded
+        // teardown path already does, and it does not abort the process.
+        try {
+          pending->work();
+        } catch (...) {
+        }
+        return true;
+      }
+
+      if (done_future.wait_for(timeout) == std::future_status::ready) {
+        worker.join();
+        return true;
+      }
+
+      worker.detach();
+      return false;
+    }
+
     void wait_before_display_retry(std::size_t &consecutive_failures) {
       std::this_thread::sleep_for(policy::display_retry_delay(consecutive_failures));
       if (consecutive_failures < std::numeric_limits<std::size_t>::max()) {
@@ -165,215 +139,11 @@ namespace video {
       }
     }
 
-#ifdef _WIN32
-    bool should_prefer_virtual_display() {
-      if (platf::is_lock_screen_active() && VDISPLAY::has_active_physical_display()) {
-        return false;
-      }
-
-      if (auto runtime_output_name = config::runtime_output_name_override()) {
-        return !runtime_output_name->empty() && VDISPLAY::is_virtual_display_output(*runtime_output_name);
-      }
-
-      if (!VDISPLAY::isVirtualDisplayDriverInstalled()) {
-        return false;
-      }
-
-      auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-      if (virtual_displays.empty()) {
-        return false;
-      }
-
-      const auto active_output_name = config::get_active_output_name();
-      const bool runtime_targets_virtual =
-        !active_output_name.empty() &&
-        VDISPLAY::is_virtual_display_output(active_output_name);
-      if (runtime_targets_virtual) {
-        return true;
-      }
-
-      const bool explicit_virtual = (config::video.virtual_display_mode == config::video_t::virtual_display_mode_e::per_client || config::video.virtual_display_mode == config::video_t::virtual_display_mode_e::shared);
-      const bool auto_activate = config::video.dd.activate_virtual_display;
-      if (explicit_virtual || auto_activate) {
-        return true;
-      }
-
-      const bool any_active = std::any_of(
-        virtual_displays.begin(),
-        virtual_displays.end(),
-        [](const VDISPLAY::VirtualDisplayInfo &info) {
-          return info.is_active;
-        }
-      );
-
-      if (!any_active) {
-        return false;
-      }
-
-      if (!VDISPLAY::has_active_physical_display()) {
-        return true;
-      }
-
-      return false;
-    }
-
-#ifdef _WIN32
-    bool is_d3d_capture_image(const std::shared_ptr<platf::img_t> &img) {
-      return dynamic_cast<platf::dxgi::img_d3d_t *>(img.get()) != nullptr;
-    }
-#endif
-
-#ifdef _WIN32
-    void release_d3d_capture_images_async(std::vector<std::shared_ptr<platf::img_t>> images) {
-      if (images.empty()) {
-        return;
-      }
-
-      try {
-        std::thread {[images = std::move(images)]() mutable {
-          platf::set_thread_name("video::d3dRelease");
-          std::lock_guard lg {encode_session_teardown_mutex};
-          images.clear();
-        }}.detach();
-      } catch (const std::system_error &err) {
-        BOOST_LOG(warning) << "Failed to start async D3D image release thread: " << err.what();
-      }
-    }
-#endif
-
-    std::optional<std::string> active_virtual_display_dxgi_name() {
-      auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-      auto is_dxgi_display_name = [](const std::string &name) {
-        static const std::string prefix = "\\\\.\\DISPLAY";
-        if (name.size() < prefix.size()) {
-          return false;
-        }
-
-        for (size_t i = 0; i < prefix.size(); ++i) {
-          if (std::tolower(static_cast<unsigned char>(name[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-          }
-        }
-        return true;
-      };
-      auto map_to_dxgi_name = [](const std::wstring &name) -> std::optional<std::string> {
-        if (name.empty()) {
-          return std::nullopt;
-        }
-
-        const auto mapped = display_device::map_output_name(platf::to_utf8(name));
-        if (mapped.empty()) {
-          return std::nullopt;
-        }
-        return mapped;
-      };
-
-      std::vector<std::string> active_virtual_outputs;
-      std::vector<std::string> all_virtual_outputs;
-      for (const auto &info : virtual_displays) {
-        if (auto mapped = map_to_dxgi_name(info.device_name)) {
-          if (is_dxgi_display_name(*mapped)) {
-            all_virtual_outputs.push_back(*mapped);
-            if (info.is_active) {
-              active_virtual_outputs.push_back(*mapped);
-            }
-          }
-        }
-      }
-
-      std::string configured_virtual_output;
-      const auto configured_output = config::get_active_output_name();
-      if (!configured_output.empty() && VDISPLAY::is_virtual_display_output(configured_output)) {
-        const auto mapped = display_device::map_output_name(configured_output);
-        if (is_dxgi_display_name(mapped)) {
-          configured_virtual_output = mapped;
-        }
-      }
-
-      return policy::select_preferred_virtual_output(
-        configured_virtual_output,
-        active_virtual_outputs,
-        all_virtual_outputs
-      );
-    }
-#endif
-
     bool ensure_virtual_display_ready(
       std::vector<std::string> &display_names,
       int &display_index,
       const bool allow_process_display_preference = true
     ) {
-#ifdef _WIN32
-      static thread_local std::chrono::steady_clock::time_point wait_start {};
-      static thread_local std::string pending_virtual_name;
-
-      if (display_names.empty()) {
-        display_index = 0;
-        wait_start = {};
-        pending_virtual_name.clear();
-        return false;
-      }
-
-      display_index = std::clamp(display_index, 0, static_cast<int>(display_names.size()) - 1);
-
-      if (!allow_process_display_preference) {
-        wait_start = {};
-        pending_virtual_name.clear();
-        return true;
-      }
-
-      if (!should_prefer_virtual_display()) {
-        wait_start = {};
-        pending_virtual_name.clear();
-        return true;
-      }
-
-      if (auto desired_name = active_virtual_display_dxgi_name()) {
-        for (int i = 0; i < static_cast<int>(display_names.size()); ++i) {
-          if (boost::iequals(display_names[i], *desired_name)) {
-            display_index = i;
-            wait_start = {};
-            pending_virtual_name.clear();
-            return true;
-          }
-        }
-        pending_virtual_name = *desired_name;
-      } else {
-        pending_virtual_name.clear();
-      }
-
-      const auto now = std::chrono::steady_clock::now();
-      if (wait_start == std::chrono::steady_clock::time_point {}) {
-        wait_start = now;
-        std::ostringstream available;
-        for (size_t i = 0; i < display_names.size(); ++i) {
-          if (i) {
-            available << ", ";
-          }
-          available << display_names[i];
-        }
-        BOOST_LOG(debug) << "Capture waiting for virtual display to become ready. desired='"
-                         << (pending_virtual_name.empty() ? std::string("(unresolved)") : pending_virtual_name)
-                         << "' active_output='" << config::get_active_output_name()
-                         << "' available=[" << available.str() << "]";
-      }
-
-      constexpr auto max_wait = std::chrono::seconds(3);
-      if (now - wait_start >= max_wait) {
-        BOOST_LOG(debug) << "Capture virtual display wait timed out after "
-                         << std::chrono::duration_cast<std::chrono::milliseconds>(max_wait).count()
-                         << "ms. desired='" << (pending_virtual_name.empty() ? std::string("(unresolved)") : pending_virtual_name)
-                         << "' active_output='" << config::get_active_output_name()
-                         << "'. Retrying without changing the capture target.";
-        wait_start = {};
-        pending_virtual_name.clear();
-        // A readiness timeout must not authorize capture of index zero (often
-        // a physical display). Return to the caller's cancellable retry loop.
-        return false;
-      }
-
-      return false;
-#else
       if (display_names.empty()) {
         display_index = 0;
         return false;
@@ -381,15 +151,9 @@ namespace video {
 
       display_index = std::clamp(display_index, 0, static_cast<int>(display_names.size()) - 1);
       return true;
-#endif
     }
 
     bool is_placeholder_capture_image(const platf::img_t &img) {
-#ifdef _WIN32
-      if (auto d3d_img = dynamic_cast<const platf::dxgi::img_d3d_t *>(&img)) {
-        return d3d_img->dummy;
-      }
-#endif
 
       return false;
     }
@@ -441,12 +205,6 @@ namespace video {
       bool av1_passed = false;
       bool av1_hdr_supported = false;
       advertised_encoder_capabilities_t advertised_capabilities;
-#ifdef _WIN32
-      std::optional<LUID> pending_virtual_display_adapter_hint;
-      std::uint64_t pending_virtual_display_adapter_hint_lease = 0;
-      std::uint64_t next_pending_virtual_display_adapter_hint_lease = 0;
-      bool pending_virtual_display_adapter_hint_ready_for_verification = false;
-#endif
 
       // Track failed probe attempts per cache key for diagnostics.
       std::optional<probe_cache_key_t> failure_cache_key;
@@ -458,294 +216,8 @@ namespace video {
       return state;
     }
 
-#ifdef _WIN32
-    platf::adapter_id_t adapter_id_from_luid(const LUID &luid) {
-      return platf::adapter_id_t {
-        .high_part = luid.HighPart,
-        .low_part = luid.LowPart,
-      };
-    }
-
-    std::string adapter_cache_identity(const platf::adapter_id_t &adapter_id) {
-      std::ostringstream oss;
-      oss << "luid=" << adapter_id.high_part << ':' << adapter_id.low_part;
-      return oss.str();
-    }
-
-    std::string luid_cache_identity(const LUID &luid) {
-      return adapter_cache_identity(adapter_id_from_luid(luid));
-    }
-
-#endif
-
     probe_target_t resolve_probe_target(const bool materialize_capture_output = true,
                                         safe::signal_t *shutdown = nullptr) {
-#ifdef _WIN32
-      std::optional<LUID> pending_virtual_display_adapter_hint;
-      bool pending_virtual_display_adapter_hint_ready_for_verification = false;
-      {
-        auto &state = encoder_probe_cache_state();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        pending_virtual_display_adapter_hint =
-          state.pending_virtual_display_adapter_hint;
-        pending_virtual_display_adapter_hint_ready_for_verification =
-          state.pending_virtual_display_adapter_hint_ready_for_verification;
-      }
-      const bool adapter_is_configured =
-        !config::video.adapter_name.empty() ||
-        !config::video.adapter_pnp_id.empty();
-      // Encoder validation uses synthetic surfaces too: resolving its adapter
-      // must remain observational. Real capture owns display recovery.
-      display_device::DisplayRecoveryBehaviorGuard skip_recovery(display_device::DisplayRecoveryBehavior::Skip);
-      const bool needs_output_identity = materialize_capture_output ||
-                                         (!pending_virtual_display_adapter_hint && !adapter_is_configured);
-      const auto automatic_capture_output = [shutdown](
-                                              const std::optional<platf::adapter_id_t> &required_adapter = std::nullopt
-                                            ) {
-        if (shutdown && shutdown->peek()) {
-          return std::optional<platf::dxgi::capture_output_identity_t> {};
-        }
-        return platf::dxgi::resolve_automatic_capture_output(platf::mem_type_e::dxgi, required_adapter);
-      };
-      const auto active_output = config::get_active_output_name();
-      const auto mapped_output = needs_output_identity ?
-                                   display_device::map_output_name(active_output) :
-                                   std::string {};
-      const bool mapped_output_is_active =
-        !mapped_output.empty() && display_device::output_is_active(mapped_output);
-      const auto current_wgc_identity = [&]() -> std::optional<platf::dxgi::wgc_adapter_identity_t> {
-        const auto identity = platf::dxgi::get_last_wgc_adapter_identity();
-        if (!identity ||
-            !mapped_output_is_active ||
-            !boost::iequals(identity->output_name, mapped_output)) {
-          return std::nullopt;
-        }
-        return identity;
-      }();
-      const auto mapped_output_matches_adapter = [&](const LUID &adapter_luid) {
-        if (!mapped_output_is_active) {
-          return false;
-        }
-        const auto output_adapter = platf::resolve_output_adapter(mapped_output);
-        return output_adapter && platf::adapter_luid_equal(*output_adapter.luid, adapter_luid);
-      };
-
-      if (pending_virtual_display_adapter_hint) {
-        const auto pending_adapter = adapter_id_from_luid(*pending_virtual_display_adapter_hint);
-        // A cache lookup needs only the expected adapter identity. Materializing
-        // a capture output here creates a D3D device even on a positive cache
-        // hit, repeatedly waking the GPU while clients poll /serverinfo.
-        // Actual probes still select a capture target and must observe this
-        // adapter before they can own a successful capability entry.
-        if (!materialize_capture_output) {
-          return probe_target_t {
-            .required_adapter = pending_adapter,
-            .adapter_identity = probe_adapter_identity_t {
-              .identity = luid_cache_identity(*pending_virtual_display_adapter_hint),
-              .source = "pending-virtual-display-adapter-cache-lookup",
-              .resolved = true,
-            },
-          };
-        }
-        std::optional<LUID> observed_adapter;
-        std::string_view observed_source;
-        if (current_wgc_identity) {
-          observed_adapter = current_wgc_identity->luid;
-          observed_source = "wgc";
-        } else {
-          const auto output_adapter = platf::resolve_output_adapter(mapped_output);
-          if (output_adapter) {
-            observed_adapter = *output_adapter.luid;
-            observed_source = "dxgi";
-          }
-        }
-
-        // A pending virtual-display adapter is a lookup expectation. It may
-        // reuse only a positive entry that was previously produced by an
-        // actual probe on that adapter. The observed output remains diagnostic
-        // here because it may still be the physical display being replaced.
-        if (observed_adapter) {
-          const bool matches_pending = platf::adapter_luid_equal(
-            *pending_virtual_display_adapter_hint,
-            *observed_adapter
-          );
-          const bool reuse_observed_output =
-            matches_pending && mapped_output_matches_adapter(*pending_virtual_display_adapter_hint);
-          std::string probe_output;
-          if (reuse_observed_output) {
-            probe_output = mapped_output;
-          } else if (const auto scoped_output = automatic_capture_output(pending_adapter)) {
-            probe_output = scoped_output->output_name;
-          }
-          return probe_target_t {
-            .display_name = std::move(probe_output),
-            .required_adapter = pending_adapter,
-            .adapter_identity = probe_adapter_identity_t {
-              .identity = luid_cache_identity(*pending_virtual_display_adapter_hint),
-              .source =
-                "pending-virtual-display-lookup-" + std::string(observed_source) +
-                (reuse_observed_output ? "-active-match" : "-automatic-output"),
-              .resolved = true,
-            },
-          };
-        }
-
-        // This identity is an expectation for cache lookup only. Successful
-        // producers replace it with the adapter returned by the initialized
-        // probe display before update_probe_cache() is called.
-        std::string probe_output;
-        if (const auto scoped_output = automatic_capture_output(pending_adapter)) {
-          probe_output = scoped_output->output_name;
-        }
-        return probe_target_t {
-          .display_name = std::move(probe_output),
-          .required_adapter = pending_adapter,
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = luid_cache_identity(*pending_virtual_display_adapter_hint),
-            .source = pending_virtual_display_adapter_hint_ready_for_verification ?
-                        "pending-virtual-display-adapter-awaiting-observation" :
-                        "pending-virtual-display-adapter-before-publication",
-            .resolved = true,
-          },
-        };
-      }
-
-      if (adapter_is_configured) {
-        const auto configured_adapter = platf::resolve_adapter(
-          config::video.adapter_name,
-          config::video.adapter_pnp_id
-        );
-        if (configured_adapter) {
-          const auto configured_adapter_id = adapter_id_from_luid(*configured_adapter.luid);
-          if (!materialize_capture_output) {
-            return probe_target_t {
-              .required_adapter = configured_adapter_id,
-              .adapter_identity = probe_adapter_identity_t {
-                .identity = luid_cache_identity(*configured_adapter.luid),
-                .source = "configured-adapter-cache-lookup",
-                .resolved = true,
-              },
-            };
-          }
-          const bool preferred_output_matches_adapter =
-            mapped_output_matches_adapter(*configured_adapter.luid);
-          const bool wgc_mismatches_configured_adapter =
-            current_wgc_identity &&
-            !platf::adapter_luid_equal(*configured_adapter.luid, current_wgc_identity->luid);
-          std::string probe_output = preferred_output_matches_adapter ? mapped_output : std::string {};
-          if (probe_output.empty()) {
-            if (const auto scoped_output = automatic_capture_output(configured_adapter_id)) {
-              probe_output = scoped_output->output_name;
-            }
-          }
-          return probe_target_t {
-            .display_name = std::move(probe_output),
-            .required_adapter = configured_adapter_id,
-            .adapter_identity = probe_adapter_identity_t {
-              .identity = luid_cache_identity(*configured_adapter.luid),
-              .source = preferred_output_matches_adapter ?
-                          (wgc_mismatches_configured_adapter ?
-                             "configured-adapter-active-output-wgc-mismatch" :
-                             "configured-adapter-active-output") :
-                          (wgc_mismatches_configured_adapter ?
-                             "configured-adapter-automatic-output-wgc-mismatch" :
-                             "configured-adapter-automatic-output"),
-              .resolved = true,
-            },
-          };
-        }
-        return probe_target_t {
-          .display_name = mapped_output,
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = "unresolved-configured-adapter=" +
-                        std::string(platf::adapter_resolution_status_name(configured_adapter.status)),
-            .source = "configured-adapter-unresolved",
-            .resolved = false,
-          },
-        };
-      }
-
-      if (current_wgc_identity) {
-        return probe_target_t {
-          .display_name = mapped_output,
-          .required_adapter = adapter_id_from_luid(current_wgc_identity->luid),
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = luid_cache_identity(current_wgc_identity->luid),
-            .source = "current-output-wgc",
-            .resolved = true,
-          },
-        };
-      }
-
-      if (!mapped_output.empty()) {
-        const auto output_adapter = platf::resolve_output_adapter(mapped_output);
-        if (mapped_output_is_active && output_adapter) {
-          return probe_target_t {
-            .display_name = mapped_output,
-            .required_adapter = adapter_id_from_luid(*output_adapter.luid),
-            .adapter_identity = probe_adapter_identity_t {
-              .identity = luid_cache_identity(*output_adapter.luid),
-              .source = "current-output-dxgi",
-              .resolved = true,
-            },
-          };
-        }
-      }
-
-      // Materialize Automatic using the same ordered, compatibility-tested
-      // output enumeration used by normal capture. Passing both values into
-      // the probe prevents WGC and DDX from choosing different monitors.
-      const auto automatic_output = automatic_capture_output();
-      if (automatic_output) {
-        return probe_target_t {
-          .display_name = automatic_output->output_name,
-          .required_adapter = automatic_output->adapter_id,
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = adapter_cache_identity(automatic_output->adapter_id),
-            .source = "automatic-output-dxgi",
-            .resolved = true,
-          },
-        };
-      }
-
-      // With no observed adapter, a preferred render adapter cannot establish
-      // which Automatic capture output would actually have worked.
-      if (shutdown && shutdown->peek()) {
-        return probe_target_t {
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = "unresolved-automatic-adapter=shutdown",
-            .source = "automatic-adapter-unresolved",
-          },
-        };
-      }
-
-      // A headless or pre-login machine may have no capturable output at all.
-      // Encoder validation uses synthetic surfaces, so resolve the render GPU
-      // directly instead of treating missing WGC/DXGI publication as a missing
-      // encoder target.
-      const auto preferred_adapter = platf::resolve_preferred_render_adapter(
-        config::video.adapter_name,
-        config::video.adapter_pnp_id
-      );
-      if (preferred_adapter) {
-        return probe_target_t {
-          .required_adapter = adapter_id_from_luid(*preferred_adapter.luid),
-          .adapter_identity = probe_adapter_identity_t {
-            .identity = luid_cache_identity(*preferred_adapter.luid),
-            .source = "preferred-render-adapter-without-capture-output",
-            .resolved = true,
-          },
-        };
-      }
-
-      return probe_target_t {
-        .adapter_identity = probe_adapter_identity_t {
-          .identity = "unresolved-automatic-adapter=not-found|output=",
-          .source = "automatic-adapter-unresolved",
-          .resolved = false,
-        },
-      };
-#else
       (void) materialize_capture_output;
       (void) shutdown;
       const auto active_output = display_device::map_output_name(config::get_active_output_name());
@@ -760,7 +232,6 @@ namespace video {
           .resolved = true,
         },
       };
-#endif
     }
 
     probe_cache_key_t build_probe_cache_key(const probe_target_t *probe_target = nullptr,
@@ -769,47 +240,10 @@ namespace video {
       // Keep encoder configuration separate from the exact selected adapter.
       // Output identifiers and the whole-machine GPU inventory are deliberately
       // excluded: neither changes the selected GPU's codec capability.
-      auto append_optional = [&](std::string_view name, const std::optional<int> &value) {
-        oss << '|' << name << '=';
-        if (value) {
-          oss << *value;
-        } else {
-          oss << "auto";
-        }
-      };
       oss << "encoder=" << config::video.encoder
           << "|hevc=" << config::video.hevc_mode
           << "|av1=" << config::video.av1_mode
-          << "|pyrowave=" << (config::video.pyrowave ? 1 : 0)
-          << "|amd_coder=" << config::video.amd.amd_coder
-          << "|amd_ltr=" << config::video.amd.amd_ltr_frames
-          << "|amd_queue=" << config::video.amd.amd_input_queue_size
-          << "|amd_av1_tiles=" << config::video.amd.amd_av1_tiles;
-      append_optional("amd_usage_h264", config::video.amd.amd_usage_h264);
-      append_optional("amd_usage_hevc", config::video.amd.amd_usage_hevc);
-      append_optional("amd_usage_av1", config::video.amd.amd_usage_av1);
-      append_optional("amd_rc_h264", config::video.amd.amd_rc_h264);
-      append_optional("amd_rc_hevc", config::video.amd.amd_rc_hevc);
-      append_optional("amd_rc_av1", config::video.amd.amd_rc_av1);
-      append_optional("amd_quality_h264", config::video.amd.amd_quality_h264);
-      append_optional("amd_quality_hevc", config::video.amd.amd_quality_hevc);
-      append_optional("amd_quality_av1", config::video.amd.amd_quality_av1);
-      append_optional("amd_qvbr_quality", config::video.amd.amd_qvbr_quality_level);
-      append_optional("amd_vbaq", config::video.amd.amd_vbaq);
-      append_optional("amd_preanalysis", config::video.amd.amd_preanalysis);
-      append_optional("amd_enforce_hrd", config::video.amd.amd_enforce_hrd);
-      append_optional("amd_lowlatency", config::video.amd.amd_lowlatency_mode);
-      append_optional("amd_motion_boost", config::video.amd.amd_high_motion_quality_boost);
-      append_optional("amd_sav", config::video.amd.amd_smart_access_video);
-      append_optional("amd_av1_screen", config::video.amd.amd_av1_screen_content);
-      append_optional("amd_av1_latency", config::video.amd.amd_av1_latency_mode);
-      // Quarantine changes encoder selection, so it belongs in the key. Once the
-      // gate latches, `amdvce_experimental` can no longer build a session; a cached success
-      // from before the quarantine would keep handing back `chosen_encoder =
-      // &amdvce_experimental` and every later stream would end before its first packet, even
-      // though the software encoder would have validated. Re-key so the next
-      // probe re-runs and selection can degrade to software as designed.
-      oss << "|amf_quarantined=" << (native_amf_lifecycle_gate.is_quarantined() ? 1 : 0);
+          << "|pyrowave=" << (config::video.pyrowave ? 1 : 0);
       const auto adapter_identity = probe_target ?
                                       probe_target->adapter_identity :
                                       resolve_probe_target(false, shutdown).adapter_identity;
@@ -960,48 +394,7 @@ namespace video {
     av_buffer_unref(&ref);
   }
 
-  namespace nv {
-
-    enum class profile_h264_e : int {
-      high = 2,  ///< High profile
-      high_444p = 3,  ///< High 4:4:4 Predictive profile
-    };
-
-    enum class profile_hevc_e : int {
-      main = 0,  ///< Main profile
-      main_10 = 1,  ///< Main 10 profile
-      rext = 2,  ///< Rext profile
-    };
-
-  }  // namespace nv
-
-  namespace qsv {
-
-    enum class profile_h264_e : int {
-      high = 100,  ///< High profile
-      high_444p = 244,  ///< High 4:4:4 Predictive profile
-    };
-
-    enum class profile_hevc_e : int {
-      main = 1,  ///< Main profile
-      main_10 = 2,  ///< Main 10 profile
-      rext = 4,  ///< RExt profile
-    };
-
-    enum class profile_av1_e : int {
-      main = 1,  ///< Main profile
-      high = 2,  ///< High profile
-    };
-
-  }  // namespace qsv
-
-  util::Either<avcodec_buffer_t, int> dxgi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-  util::Either<avcodec_buffer_t, int> vaapi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-  util::Either<avcodec_buffer_t, int> cuda_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
   util::Either<avcodec_buffer_t, int> vt_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-#ifdef SUNSHINE_BUILD_VULKAN
-  util::Either<avcodec_buffer_t, int> vulkan_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-#endif
 
   class avcodec_software_encode_device_t: public platf::avcodec_encode_device_t {
   public:
@@ -1198,9 +591,8 @@ namespace video {
 
     ~avcodec_encode_session_t() {
       // Don't drain the encoder before freeing it. The drained packets are discarded anyway,
-      // and FFmpeg's AMF backend waits on the driver without a deadline while draining — a
-      // wedged AMF runtime turns that into a permanent hang on the session teardown path
-      // (vibeshine#187). avcodec_free_context() is documented to be safe without a drain.
+      // and a wedged hardware driver can turn a drain into a permanent hang on the session
+      // teardown path. avcodec_free_context() is documented to be safe without a drain.
 
       // Order matters here because the context relies on the hwdevice still being valid
       avcodec_ctx.reset();
@@ -1286,14 +678,6 @@ namespace video {
       }
     }
 
-    void restore_display_lease_after_initialization(std::shared_ptr<platf::display_t> display) {
-      if (device) device->restore_display_lease_after_initialization(std::move(display));
-    }
-
-    std::shared_ptr<platf::display_t> release_display_lease_for_driver_work() {
-      return device ? device->release_display_lease_for_initialization() : nullptr;
-    }
-
     avcodec_ctx_t avcodec_ctx;
     std::unique_ptr<platf::avcodec_encode_device_t> device;
 
@@ -1306,318 +690,6 @@ namespace video {
     int inject;
   };
 
-  class nvenc_encode_session_t: public encode_session_t {
-  public:
-    nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device):
-        device(std::move(encode_device)) {
-    }
-
-    ~nvenc_encode_session_t() override {
-      if (device && !device->prepare_to_destroy()) {
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-        native_nvenc_runtime_quarantined.store(true, std::memory_order_release);
-#endif
-        (void) device.release();
-        BOOST_LOG(error) << "NvEnc: encoder teardown failed; quarantining native NVENC and the complete device until process exit"sv;
-      }
-    }
-
-    int convert(platf::img_t &img) override {
-      if (!device) {
-        return -1;
-      }
-      return device->convert(img);
-    }
-
-    platf::converted_frame_t converted_frame() const override {
-      return device ? device->converted_frame : platf::converted_frame_t {};
-    }
-
-    void request_idr_frame() override {
-      force_idr = true;
-    }
-
-    void request_normal_frame() override {
-      force_idr = false;
-    }
-
-    bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
-      if (!device || !device->nvenc) {
-        return false;
-      }
-
-      if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
-        force_idr = true;
-        return false;
-      }
-      return true;
-    }
-
-    bool set_bitrate(int bitrate_kbps) override {
-      if (!device || !device->nvenc) {
-        return false;
-      }
-      return device->nvenc->set_bitrate(bitrate_kbps);
-    }
-
-    void set_hdr_metadata(const SS_HDR_METADATA &metadata) override {
-      if (!device || !device->nvenc) {
-        return;
-      }
-      device->hdr_metadata = metadata;
-      device->hdr_metadata_valid = true;
-      device->nvenc->set_hdr_metadata(metadata);
-    }
-
-    nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index) {
-      if (!device || !device->nvenc) {
-        return {};
-      }
-
-      if (output_identity_failed) {
-        return {};
-      }
-
-      auto result = device->nvenc->encode_frame(frame_index, force_idr);
-      force_idr = false;
-      if (!result.data.empty() && result.frame_index != frame_index) {
-        // Native NVENC has one synchronous input/output transaction. Delivering
-        // another index would attribute this picture's timestamps to other pixels.
-        // Keep this failure latched until the client stream ends; rebuilding the
-        // encoder alone does not establish a decoder reset or picture continuity.
-        BOOST_LOG(error) << "NvEnc: refusing output with frame index " << result.frame_index
-                         << " for submitted frame " << frame_index;
-        output_identity_failed = true;
-        return {};
-      }
-      return result;
-    }
-
-    bool has_output_identity_failure() const {
-      return output_identity_failed;
-    }
-
-  private:
-    std::unique_ptr<platf::nvenc_encode_device_t> device;
-    bool force_idr = false;
-    bool output_identity_failed = false;
-  };
-
-  class amf_encode_session_t: public encode_session_t {
-  public:
-    amf_encode_session_t(std::unique_ptr<platf::amf_encode_device_t> encode_device):
-        device(std::move(encode_device)) {
-    }
-
-    int convert(platf::img_t &img) override {
-      if (!device) {
-        return -1;
-      }
-      const auto result = device->convert(img);
-      if (result == 0 && !device->converted_frame.repeats_previous) {
-        fresh_conversion_pending = true;
-      }
-      return result;
-    }
-
-    platf::converted_frame_t converted_frame() const override {
-      return device ? device->converted_frame : platf::converted_frame_t {};
-    }
-
-    void request_idr_frame() override {
-      force_idr = true;
-    }
-
-    void request_normal_frame() override {
-      // encode_frames() clears force_idr only after AMF accepts the input. The
-      // generic loops call this after every nonfatal attempt, including
-      // backpressure drops, so clearing it here would lose recovery IDRs.
-    }
-
-    bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
-      if (!device || !device->amf) {
-        return false;
-      }
-
-      if (!device->amf->invalidate_ref_frames(first_frame, last_frame)) {
-        force_idr = true;
-        return false;
-      }
-      return true;
-    }
-
-    bool set_bitrate(int bitrate_kbps) override {
-      return device && device->amf && device->amf->set_bitrate(bitrate_kbps);
-    }
-
-    // Without this the live RTX-HDR refresh path is a no-op on native AMF: the
-    // control-channel SS_HDR_METADATA and the forced IDR still go out, but the
-    // bitstream keeps carrying the session-start mastering-display values, so the
-    // client tone-maps against a peak the stream never declares. The legacy
-    // FFmpeg AMD path honoured this, and INPUT_HDR_METADATA is a per-submit
-    // component property, so it is writable after Init.
-    void set_hdr_metadata(const SS_HDR_METADATA &metadata) override {
-      if (!device || !device->amf) {
-        return;
-      }
-
-      device->hdr_metadata = metadata;
-      device->hdr_metadata_valid = true;
-
-      amf::amf_hdr_metadata amf_metadata;
-      for (int i = 0; i < 3; i++) {
-        amf_metadata.displayPrimaries[i].x = metadata.displayPrimaries[i].x;
-        amf_metadata.displayPrimaries[i].y = metadata.displayPrimaries[i].y;
-      }
-      amf_metadata.whitePoint.x = metadata.whitePoint.x;
-      amf_metadata.whitePoint.y = metadata.whitePoint.y;
-      amf_metadata.maxDisplayLuminance = metadata.maxDisplayLuminance;
-      amf_metadata.minDisplayLuminance = metadata.minDisplayLuminance;
-      amf_metadata.maxContentLightLevel = metadata.maxContentLightLevel;
-      amf_metadata.maxFrameAverageLightLevel = metadata.maxFrameAverageLightLevel;
-
-      if (!device->amf->set_hdr_metadata(std::optional<amf::amf_hdr_metadata> {amf_metadata})) {
-        BOOST_LOG(warning) << "AMF: failed to update live HDR mastering metadata; the bitstream keeps the previous values"sv;
-      }
-    }
-
-    bool has_fresh_conversion() const {
-      return fresh_conversion_pending;
-    }
-
-    amf::amf_encode_result encode_frames(uint64_t frame_index) {
-      if (!device || !device->amf) {
-        return {};
-      }
-
-      const bool meaningful_new_input = fresh_conversion_pending || force_idr;
-      auto result = device->amf->encode_frame(frame_index, force_idr);
-      last_input_accepted = result.input_accepted;
-      if (result.input_accepted) {
-        last_input_accepted_at = result.input_accepted_at;
-        force_idr = false;
-        // A duplicate submitted solely to release PA's retained final frame must
-        // not arm another flush just because PA now retains that duplicate. A
-        // newly converted capture frame or requested IDR starts a new cycle.
-        suppress_tail_flush_until_fresh_conversion = !meaningful_new_input;
-        fresh_conversion_pending = false;
-      }
-      return result;
-    }
-
-    bool was_last_input_accepted() const {
-      return last_input_accepted;
-    }
-
-    std::optional<std::chrono::steady_clock::time_point> input_accepted_at() const {
-      return last_input_accepted_at;
-    }
-
-    amf::amf_encode_result drain_frames(std::chrono::milliseconds timeout) {
-      if (!device || !device->amf) {
-        return {};
-      }
-      return device->amf->drain_output(timeout);
-    }
-
-    bool has_output_due() {
-      return device && device->amf && device->amf->has_output_due();
-    }
-
-    bool has_completed_output() {
-      return device && device->amf && device->amf->has_completed_output();
-    }
-
-    bool has_retained_preanalysis_tail() {
-      const bool retained = device && device->amf && device->amf->has_retained_preanalysis_tail();
-      return amf::lifecycle::preanalysis_tail_flush_is_due(
-        retained,
-        suppress_tail_flush_until_fresh_conversion);
-    }
-
-    bool begin_drain() {
-      return device && device->amf && device->amf->begin_drain();
-    }
-
-    std::shared_ptr<platf::display_t> release_display_lease_for_driver_work() {
-      return device ? device->release_display_lease_for_initialization() : nullptr;
-    }
-
-    // The native AMF encoder is pipelined. A catch-up batch can contain output from
-    // earlier submissions, but emitted indices remain strictly increasing (in order,
-    // no duplicates), so only flag a genuine regression (out-of-order / duplicate).
-    // Forward gaps are also normal (a dropped frame is logged separately at submit time).
-    bool note_emitted_index(uint64_t emitted) {
-      const bool monotonic = last_emitted_index < 0 || (int64_t) emitted > last_emitted_index;
-      last_emitted_index = (int64_t) emitted;
-      return monotonic;
-    }
-
-    bool has_emitted_frame(uint64_t frame_index) const {
-      return last_emitted_index >= 0 && static_cast<uint64_t>(last_emitted_index) >= frame_index;
-    }
-
-    bool has_emitted_any_frame() const {
-      return last_emitted_index >= 0;
-    }
-
-    // Per-frame timestamps captured at submit time. Because the encoder emits an
-    // earlier frame than the one just submitted, each packet must be stamped with the
-    // timestamps of the frame it actually carries, not the newest submitted frame -
-    // otherwise runtime latency stats are skewed by the pipeline depth.
-    struct frame_timestamps_t {
-      std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-      std::optional<std::chrono::steady_clock::time_point> capture_timestamp;
-      std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-    };
-
-    void store_frame_timestamps(uint64_t frame_index, const frame_timestamps_t &ts) {
-      // Fixed ring indexed by frame number: no per-frame heap traffic on the
-      // submit path. The capacity sits well above the real pipeline depth, and a
-      // collision only ever overwrites an entry 256 frames stale — one the old
-      // bounded map would have evicted anyway.
-      auto &slot = pending_timestamps[frame_index & (pending_timestamps.size() - 1)];
-      slot.frame_index = frame_index;
-      slot.valid = true;
-      slot.ts = ts;
-    }
-
-    frame_timestamps_t take_frame_timestamps(uint64_t frame_index) {
-      auto &slot = pending_timestamps[frame_index & (pending_timestamps.size() - 1)];
-      if (!slot.valid || slot.frame_index != frame_index) {
-        return {};
-      }
-      slot.valid = false;
-      return slot.ts;
-    }
-
-    void discard_frame_timestamps(uint64_t frame_index) {
-      auto &slot = pending_timestamps[frame_index & (pending_timestamps.size() - 1)];
-      if (slot.valid && slot.frame_index == frame_index) {
-        slot.valid = false;
-      }
-    }
-
-  private:
-    std::unique_ptr<platf::amf_encode_device_t> device;
-    bool force_idr = false;
-    bool last_input_accepted = false;
-    std::optional<std::chrono::steady_clock::time_point> last_input_accepted_at;
-    bool fresh_conversion_pending = false;
-    bool suppress_tail_flush_until_fresh_conversion = false;
-    int64_t last_emitted_index = -1;
-
-    struct pending_timestamp_slot_t {
-      uint64_t frame_index = 0;
-      bool valid = false;
-      frame_timestamps_t ts;
-    };
-
-    // Power-of-two size; indexed with frame_index & (size - 1).
-    std::array<pending_timestamp_slot_t, 256> pending_timestamps {};
-  };
-
-#ifdef __APPLE__
   class vt_encode_session_t: public encode_session_t {
   public:
     explicit vt_encode_session_t(std::unique_ptr<platf::vt_encode_device_t> encode_device):
@@ -1672,7 +744,6 @@ namespace video {
     std::unique_ptr<platf::vt_encode_device_t> device;
     bool force_idr = false;
   };
-#endif
 
   struct rtx_hdr_metadata_refresh_state_t {
     std::uint32_t observed_generation {0};
@@ -1718,252 +789,9 @@ namespace video {
     const config_t &config
   );
 
-#ifdef _WIN32
-  SS_HDR_METADATA synthetic_probe_hdr_metadata() {
-    SS_HDR_METADATA metadata {};
-    metadata.displayPrimaries[0] = {35400, 14600};  // Rec.2020 red
-    metadata.displayPrimaries[1] = {8500, 39850};  // Rec.2020 green
-    metadata.displayPrimaries[2] = {6550, 2300};  // Rec.2020 blue
-    metadata.whitePoint = {15635, 16450};  // D65
-    metadata.maxDisplayLuminance = 1000;
-    metadata.minDisplayLuminance = 1;
-    metadata.maxContentLightLevel = 1000;
-    metadata.maxFrameAverageLightLevel = 250;
-    metadata.maxFullFrameLuminance = 400;
-    return metadata;
-  }
-
-  void initialize_synthetic_display_geometry(platf::display_t &display, const config_t &config) {
-    display.width = display.logical_width = display.env_width = display.env_logical_width = std::max(1, config.width);
-    display.height = display.logical_height = display.env_height = display.env_logical_height = std::max(1, config.height);
-  }
-
-  // Encoder validation needs an initialized GPU and shareable surfaces, not a
-  // desktop capture session. Bind D3D to the exact selected adapter so the
-  // cache is owned by the device that actually created the probe surfaces.
-  class synthetic_vram_display_t final: public platf::dxgi::display_vram_t {
-  public:
-    synthetic_vram_display_t(
-      const config_t &config,
-      const std::optional<platf::adapter_id_t> &required_adapter
-    ):
-        hdr_ {config.dynamicRange > 0 && !config.force_sdr} {
-      initialize_synthetic_display_geometry(*this, config);
-      width_before_rotation = width;
-      height_before_rotation = height;
-      capture_format = hdr_ ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
-      next_image_id.store(0, std::memory_order_relaxed);
-
-      if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void **>(&factory)))) {
-        return;
-      }
-
-      for (UINT index = 0;; ++index) {
-        IDXGIAdapter1 *candidate_ptr = nullptr;
-        const auto status = factory->EnumAdapters1(index, &candidate_ptr);
-        if (status == DXGI_ERROR_NOT_FOUND) {
-          break;
-        }
-        if (FAILED(status) || !candidate_ptr) {
-          return;
-        }
-
-        platf::dxgi::adapter_t candidate {candidate_ptr};
-        DXGI_ADAPTER_DESC1 description {};
-        if (FAILED(candidate->GetDesc1(&description)) ||
-            (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
-          continue;
-        }
-
-        const platf::adapter_id_t candidate_id {
-          .high_part = description.AdapterLuid.HighPart,
-          .low_part = description.AdapterLuid.LowPart,
-        };
-        if (required_adapter && candidate_id != *required_adapter) {
-          continue;
-        }
-        adapter = std::move(candidate);
-        break;
-      }
-
-      if (!adapter) {
-        return;
-      }
-
-      const D3D_FEATURE_LEVEL feature_levels[] {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-      if (FAILED(D3D11CreateDevice(
-            adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-            platf::dxgi::D3D11_CREATE_DEVICE_FLAGS |
-              D3D11_CREATE_DEVICE_BGRA_SUPPORT |
-              D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            feature_levels, sizeof(feature_levels) / sizeof(D3D_FEATURE_LEVEL), D3D11_SDK_VERSION,
-            &device, &feature_level, &device_ctx))) {
-        device.reset();
-        return;
-      }
-
-      // Query the initialized device rather than trusting the requested
-      // adapter pointer. This is the identity published into the probe cache.
-      platf::dxgi::dxgi_t dxgi;
-      IDXGIAdapter *base_adapter = nullptr;
-      IDXGIAdapter1 *actual_adapter = nullptr;
-      if (FAILED(device->QueryInterface(IID_IDXGIDevice, reinterpret_cast<void **>(&dxgi))) ||
-          FAILED(dxgi->GetAdapter(&base_adapter)) ||
-          FAILED(base_adapter->QueryInterface(IID_IDXGIAdapter1, reinterpret_cast<void **>(&actual_adapter)))) {
-        if (base_adapter) base_adapter->Release();
-        device.reset();
-        return;
-      }
-      base_adapter->Release();
-
-      adapter.reset(actual_adapter);
-      DXGI_ADAPTER_DESC1 actual_description {};
-      if (FAILED(adapter->GetDesc1(&actual_description))) {
-        device.reset();
-        return;
-      }
-      captured_adapter_luid = actual_description.AdapterLuid;
-      const platf::adapter_id_t actual_id {
-        .high_part = captured_adapter_luid.HighPart,
-        .low_part = captured_adapter_luid.LowPart,
-      };
-      if (required_adapter && actual_id != *required_adapter) {
-        BOOST_LOG(error) << "Synthetic encoder probe initialized on a different adapter than requested.";
-        device.reset();
-      }
-    }
-
-    bool valid() const { return static_cast<bool>(device); }
-
-    bool is_hdr() override { return hdr_; }
-
-    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override {
-      if (!hdr_) {
-        std::memset(&metadata, 0, sizeof(metadata));
-        return false;
-      }
-      metadata = synthetic_probe_hdr_metadata();
-      return true;
-    }
-
-    int dummy_img(platf::img_t *img_base) override {
-      if (platf::dxgi::display_vram_t::dummy_img(img_base)) {
-        return -1;
-      }
-      auto *img = static_cast<platf::dxgi::img_d3d_t *>(img_base);
-      const float black[] = {0.0f, 0.0f, 0.0f, 0.0f};
-      device_ctx->ClearRenderTargetView(img->capture_rt.get(), black);
-      return 0;
-    }
-
-    platf::capture_e capture(
-      const push_captured_image_cb_t &push,
-      const pull_free_image_cb_t &pull,
-      bool * /*cursor*/
-    ) override {
-      return capture_synthetic_black(push, pull, client_frame_rate);
-    }
-
-  protected:
-    platf::capture_e snapshot(
-      const pull_free_image_cb_t &,
-      std::shared_ptr<platf::img_t> &,
-      std::chrono::milliseconds,
-      bool
-    ) override { return platf::capture_e::error; }
-    platf::capture_e release_snapshot() override { return platf::capture_e::ok; }
-
-  private:
-    bool hdr_;
-  };
-
-  // Software fallback still needs a fake source, but it must not reopen
-  // Desktop Duplication merely to allocate a CPU image.
-  class synthetic_ram_display_t final: public platf::dxgi::display_ram_t {
-  public:
-    synthetic_ram_display_t(
-      const config_t &config,
-      std::optional<platf::adapter_id_t> required_adapter
-    ):
-        adapter_id_ {std::move(required_adapter)},
-        hdr_ {config.dynamicRange > 0 && !config.force_sdr} {
-      initialize_synthetic_display_geometry(*this, config);
-      capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    }
-
-    platf::capture_e capture(
-      const push_captured_image_cb_t &,
-      const pull_free_image_cb_t &,
-      bool *
-    ) override { return platf::capture_e::error; }
-
-    std::optional<platf::adapter_id_t> capture_adapter_id() const override {
-      return adapter_id_;
-    }
-
-    bool is_hdr() override { return hdr_; }
-
-    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override {
-      if (!hdr_) {
-        std::memset(&metadata, 0, sizeof(metadata));
-        return false;
-      }
-      metadata = synthetic_probe_hdr_metadata();
-      return true;
-    }
-
-  protected:
-    platf::capture_e snapshot(
-      const pull_free_image_cb_t &,
-      std::shared_ptr<platf::img_t> &,
-      std::chrono::milliseconds,
-      bool
-    ) override { return platf::capture_e::error; }
-    platf::capture_e release_snapshot() override { return platf::capture_e::ok; }
-
-  private:
-    std::optional<platf::adapter_id_t> adapter_id_;
-    bool hdr_;
-  };
-
-  std::shared_ptr<platf::display_t> make_synthetic_probe_display(
-    const platf::mem_type_e type,
-    const config_t &config,
-    const std::optional<platf::adapter_id_t> &required_adapter
-  ) {
-    if (type == platf::mem_type_e::system) {
-      return std::make_shared<synthetic_ram_display_t>(config, required_adapter);
-    }
-
-    auto display = std::make_shared<synthetic_vram_display_t>(config, required_adapter);
-    if (!display->valid()) {
-      return {};
-    }
-    return display;
-  }
-
-  // A protocol video stream is still required for Remote Input, but it must
-  // never open a desktop/WGC/DD capture target. Reuse the synthetic D3D source
-  // and feed black frames at the client cadence.
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
-    auto display = std::make_shared<synthetic_vram_display_t>(config, std::nullopt);
-    if (!display->valid()) return {};
-    display->client_frame_rate = std::max(1, config.framerate);
-    return display;
-  }
-#elif defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
-    return ::cuda::make_black_display(config);
-  }
-#elif defined(__APPLE__)
   std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
     return platf::black_display(config);
   }
-#else
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &) {
-    return {};
-  }
-#endif
 
   struct capture_thread_async_ctx_t {
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue;
@@ -1986,541 +814,6 @@ namespace video {
   // Keep a reference counter to ensure the capture thread only runs when other threads have a reference to the capture thread
   auto capture_thread_async = safe::make_shared<capture_thread_async_ctx_t>(start_capture_async, end_capture_async);
   auto capture_thread_sync = safe::make_shared<capture_thread_sync_ctx_t>(start_capture_sync, end_capture_sync);
-
-#ifdef _WIN32
-  encoder_t nvenc {
-    "nvenc"sv,
-    std::make_unique<encoder_platform_formats_nvenc>(
-      platf::mem_type_e::dxgi,
-      platf::pix_fmt_e::nv12,
-      platf::pix_fmt_e::p010,
-      platf::pix_fmt_e::ayuv,
-      platf::pix_fmt_e::yuv444p16
-    ),
-    {
-      {},  // Common options
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_nvenc"s,
-    },
-    {
-      {},  // Common options
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "hevc_nvenc"s,
-    },
-    {
-      {},  // Common options
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "h264_nvenc"s,
-    },
-    PARALLEL_ENCODING | REF_FRAMES_INVALIDATION | YUV444_SUPPORT | ASYNC_TEARDOWN  // flags
-  };
-#elif !defined(__APPLE__)
-#if defined(__linux__)
-  encoder_t nvenc_legacy {
-    "nvenc_legacy"sv,
-#else
-  encoder_t nvenc {
-    "nvenc"sv,
-#endif
-    std::make_unique<encoder_platform_formats_avcodec>(
-  #ifdef _WIN32
-      AV_HWDEVICE_TYPE_D3D11VA,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_D3D11,
-  #else
-      AV_HWDEVICE_TYPE_CUDA,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_CUDA,
-  #endif
-      AV_PIX_FMT_NV12,
-      AV_PIX_FMT_P010,
-      AV_PIX_FMT_NONE,
-      AV_PIX_FMT_NONE,
-  #ifdef _WIN32
-      dxgi_init_avcodec_hardware_input_buffer
-  #else
-      cuda_init_avcodec_hardware_input_buffer
-  #endif
-    ),
-    {
-      // Common options
-      {
-        {"delay"s, 0},
-        {"forced-idr"s, 1},
-        {"zerolatency"s, 1},
-        {"surfaces"s, 1},
-        {"cbr_padding"s, false},
-        {"preset"s, &config::video.nv_legacy.preset},
-        {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
-        {"rc"s, NV_ENC_PARAMS_RC_CBR},
-        {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
-        {"split_encode_mode"s, &config::video.nv_legacy.split_encode_mode},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_nvenc"s,
-    },
-    {
-      // Common options
-      {
-        {"delay"s, 0},
-        {"forced-idr"s, 1},
-        {"zerolatency"s, 1},
-        {"surfaces"s, 1},
-        {"cbr_padding"s, false},
-        {"preset"s, &config::video.nv_legacy.preset},
-        {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
-        {"rc"s, NV_ENC_PARAMS_RC_CBR},
-        {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
-        {"split_encode_mode"s, &config::video.nv_legacy.split_encode_mode},
-      },
-      {
-        // SDR-specific options
-        {"profile"s, (int) nv::profile_hevc_e::main},
-      },
-      {
-        // HDR-specific options
-        {"profile"s, (int) nv::profile_hevc_e::main_10},
-      },
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "hevc_nvenc"s,
-    },
-    {
-      {
-        {"delay"s, 0},
-        {"forced-idr"s, 1},
-        {"zerolatency"s, 1},
-        {"surfaces"s, 1},
-        {"cbr_padding"s, false},
-        {"preset"s, &config::video.nv_legacy.preset},
-        {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
-        {"rc"s, NV_ENC_PARAMS_RC_CBR},
-        {"coder"s, &config::video.nv_legacy.h264_coder},
-        {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
-      },
-      {
-        // SDR-specific options
-        {"profile"s, (int) nv::profile_h264_e::high},
-      },
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "h264_nvenc"s,
-    },
-    PARALLEL_ENCODING
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      | OWNER_THREAD_TEARDOWN
-#endif
-  };
-#endif
-
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-  // Native Linux NVENC encoder. This is the preferred `nvenc` backend and
-  // consumes the same CUDA NV12/P010 conversion surface as the legacy path.
-  encoder_t nvenc {
-    "nvenc"sv,
-    std::make_unique<encoder_platform_formats_nvenc>(
-      platf::mem_type_e::cuda,
-      platf::pix_fmt_e::nv12,
-      platf::pix_fmt_e::p010,
-      platf::pix_fmt_e::unknown,
-      platf::pix_fmt_e::unknown
-    ),
-    {
-      {}, {}, {}, {}, {}, {}, "av1_nvenc"s,
-    },
-    {
-      {}, {}, {}, {}, {}, {}, "hevc_nvenc"s,
-    },
-    {
-      {}, {}, {}, {}, {}, {}, "h264_nvenc"s,
-    },
-    PARALLEL_ENCODING | REF_FRAMES_INVALIDATION | OWNER_THREAD_TEARDOWN
-  };
-#endif
-
-#ifdef _WIN32
-  encoder_t quicksync {
-    "quicksync"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
-      AV_HWDEVICE_TYPE_D3D11VA,
-      AV_HWDEVICE_TYPE_QSV,
-      AV_PIX_FMT_QSV,
-      AV_PIX_FMT_NV12,
-      AV_PIX_FMT_P010,
-      AV_PIX_FMT_VUYX,
-      AV_PIX_FMT_XV30,
-      dxgi_init_avcodec_hardware_input_buffer
-    ),
-    {
-      // Common options
-      {
-        {"preset"s, &config::video.qsv.qsv_preset},
-        {"forced_idr"s, 1},
-        {"async_depth"s, 1},
-        {"low_delay_brc"s, 1},
-        {"low_power"s, 1},
-      },
-      {
-        // SDR-specific options
-        {"profile"s, (int) qsv::profile_av1_e::main},
-      },
-      {
-        // HDR-specific options
-        {"profile"s, (int) qsv::profile_av1_e::main},
-      },
-      {
-        // YUV444 SDR-specific options
-        {"profile"s, (int) qsv::profile_av1_e::high},
-      },
-      {
-        // YUV444 HDR-specific options
-        {"profile"s, (int) qsv::profile_av1_e::high},
-      },
-      {},  // Fallback options
-      "av1_qsv"s,
-    },
-    {
-      // Common options
-      {
-        {"preset"s, &config::video.qsv.qsv_preset},
-        {"forced_idr"s, 1},
-        {"async_depth"s, 1},
-        {"low_delay_brc"s, 1},
-        {"low_power"s, 1},
-        {"recovery_point_sei"s, 0},
-        {"pic_timing_sei"s, 0},
-      },
-      {
-        // SDR-specific options
-        {"profile"s, (int) qsv::profile_hevc_e::main},
-      },
-      {
-        // HDR-specific options
-        {"profile"s, (int) qsv::profile_hevc_e::main_10},
-      },
-      {
-        // YUV444 SDR-specific options
-        {"profile"s, (int) qsv::profile_hevc_e::rext},
-      },
-      {
-        // YUV444 HDR-specific options
-        {"profile"s, (int) qsv::profile_hevc_e::rext},
-      },
-      {
-        // Fallback options
-        {"low_power"s, []() {
-           return config::video.qsv.qsv_slow_hevc ? 0 : 1;
-         }},
-      },
-      "hevc_qsv"s,
-    },
-    {
-      // Common options
-      {
-        {"preset"s, &config::video.qsv.qsv_preset},
-        {"cavlc"s, &config::video.qsv.qsv_cavlc},
-        {"forced_idr"s, 1},
-        {"async_depth"s, 1},
-        {"low_delay_brc"s, 1},
-        {"low_power"s, 1},
-        {"recovery_point_sei"s, 0},
-        {"vcm"s, 1},
-        {"pic_timing_sei"s, 0},
-        {"max_dec_frame_buffering"s, 1},
-      },
-      {
-        // SDR-specific options
-        {"profile"s, (int) qsv::profile_h264_e::high},
-      },
-      {},  // HDR-specific options
-      {
-        // YUV444 SDR-specific options
-        {"profile"s, (int) qsv::profile_h264_e::high_444p},
-      },
-      {},  // YUV444 HDR-specific options
-      {
-        // Fallback options
-        {"low_power"s, 0},  // Some old/low-end Intel GPUs don't support low power encoding
-      },
-      "h264_qsv"s,
-    },
-    PARALLEL_ENCODING | CBR_WITH_VBR | RELAXED_COMPLIANCE | NO_RC_BUF_LIMIT | YUV444_SUPPORT
-  };
-
-  // Preferred native AMD AMF encoder (src/amf/amf_d3d11.cpp). Bypasses the
-  // FFmpeg AMF wrapper for direct AMF SDK access: D3D11 zero-copy input, reference-frame
-  // invalidation and HDR metadata. Selecting amdvce_experimental is a strict native-AMF
-  // contract: feature, initialization, or runtime failures are reported instead
-  // of silently changing encoder implementations. Automatic selection prefers
-  // this path and permits a compatible, bounded initialization rollback.
-  encoder_t amdvce_experimental {
-    "amdvce_experimental"sv,
-    std::make_unique<encoder_platform_formats_amf>(
-      platf::mem_type_e::dxgi,
-      platf::pix_fmt_e::nv12,
-      platf::pix_fmt_e::p010,
-      platf::pix_fmt_e::unknown,
-      platf::pix_fmt_e::unknown
-    ),
-    {
-      {},  // Common options (configured directly via AMF, not FFmpeg AVOptions)
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_amf"s,
-    },
-    {
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      "hevc_amf"s,
-    },
-    {
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      "h264_amf"s,
-    },
-    // ASYNC_TEARDOWN: healthy session ends and runtime bitrate rebuilds detach
-    // the bounded destruction worker instead of stalling the encode thread for
-    // 100-300 ms; the lifecycle gate serializes it against the next session's
-    // initialization. Shutdown, display reinit, and runtime fatals still force
-    // an ordered synchronous teardown via the fail-guard's sync conditions.
-    PARALLEL_ENCODING | REF_FRAMES_INVALIDATION | ASYNC_TEARDOWN  // flags
-  };
-
-  // Supported FFmpeg-based AMF encoder. Its explicit name identifies the
-  // implementation; select it explicitly to retain legacy AMD behavior.
-  encoder_t amdvce_ffmpeg {
-    "amdvce_ffmpeg"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
-      AV_HWDEVICE_TYPE_D3D11VA,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_D3D11,
-      AV_PIX_FMT_NV12,
-      AV_PIX_FMT_P010,
-      AV_PIX_FMT_NONE,
-      AV_PIX_FMT_NONE,
-      dxgi_init_avcodec_hardware_input_buffer
-    ),
-    {
-      // Common options
-      {
-        {"filler_data"s, false},
-        {"forced_idr"s, 1},
-        {"latency"s, "lowest_latency"s},
-        {"async_depth"s, 1},
-        {"skip_frame"s, 0},
-        {"log_to_dbg"s, []() {
-           return config::sunshine.min_log_level < 2 ? 1 : 0;
-         }},
-        {"preanalysis"s, []() {
-           return amf::lifecycle::resolve_preanalysis(
-                    config::video.amd.amd_rc_av1,
-                    config::video.amd.amd_preanalysis)
-             .enabled ? 1 : 0;
-         }},
-        {"quality"s, &config::video.amd.amd_quality_av1},
-        {"rc"s, &config::video.amd.amd_rc_av1},
-        {"aq_mode"s, encoder_t::option_t::optional_int_function_t {[]() -> std::optional<int> {
-           if (!amf::lifecycle::rate_control_supports_adaptive_quantization(config::video.amd.amd_rc_av1)) {
-             return 0;
-           }
-           if (!config::video.amd.amd_vbaq) return std::nullopt;
-           return *config::video.amd.amd_vbaq ? 1 : 0;  // AMF AV1 CAQ / none
-         }}},
-        {"qvbr_quality_level"s, &config::video.amd.amd_qvbr_quality_level},
-        {"usage"s, &config::video.amd.amd_usage_av1},
-        {"enforce_hrd"s, &config::video.amd.amd_enforce_hrd},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_amf"s,
-    },
-    {
-      // Common options
-      {
-        {"filler_data"s, false},
-        {"forced_idr"s, 1},
-        {"latency"s, 1},
-        {"async_depth"s, 1},
-        {"skip_frame"s, 0},
-        {"log_to_dbg"s, []() {
-           return config::sunshine.min_log_level < 2 ? 1 : 0;
-         }},
-        {"gops_per_idr"s, 1},
-        {"header_insertion_mode"s, "idr"s},
-        {"preanalysis"s, []() {
-           return amf::lifecycle::resolve_preanalysis(
-                    config::video.amd.amd_rc_hevc,
-                    config::video.amd.amd_preanalysis)
-             .enabled ? 1 : 0;
-         }},
-        {"quality"s, &config::video.amd.amd_quality_hevc},
-        {"rc"s, &config::video.amd.amd_rc_hevc},
-        {"qvbr_quality_level"s, &config::video.amd.amd_qvbr_quality_level},
-        {"usage"s, &config::video.amd.amd_usage_hevc},
-        {"vbaq"s, encoder_t::option_t::optional_int_function_t {[]() -> std::optional<int> {
-           if (!amf::lifecycle::rate_control_supports_adaptive_quantization(config::video.amd.amd_rc_hevc)) {
-             return 0;
-           }
-           return config::video.amd.amd_vbaq;
-         }}},
-        {"enforce_hrd"s, &config::video.amd.amd_enforce_hrd},
-        {"level"s, [](const config_t &cfg) {
-           auto size = cfg.width * cfg.height;
-           // For 4K and below, try to use level 5.1 or 5.2 if possible
-           if (size <= 8912896) {
-             if (size * cfg.framerate <= 534773760) {
-               return "5.1"s;
-             } else if (size * cfg.framerate <= 1069547520) {
-               return "5.2"s;
-             }
-           }
-           return "auto"s;
-         }},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "hevc_amf"s,
-    },
-    {
-      // Common options
-      {
-        {"filler_data"s, false},
-        {"forced_idr"s, 1},
-        {"latency"s, 1},
-        {"async_depth"s, 1},
-        {"frame_skipping"s, 0},
-        {"log_to_dbg"s, []() {
-           return config::sunshine.min_log_level < 2 ? 1 : 0;
-         }},
-        {"preanalysis"s, []() {
-           return amf::lifecycle::resolve_preanalysis(
-                    config::video.amd.amd_rc_h264,
-                    config::video.amd.amd_preanalysis)
-             .enabled ? 1 : 0;
-         }},
-        {"quality"s, &config::video.amd.amd_quality_h264},
-        {"rc"s, &config::video.amd.amd_rc_h264},
-        {"qvbr_quality_level"s, &config::video.amd.amd_qvbr_quality_level},
-        {"usage"s, &config::video.amd.amd_usage_h264},
-        {"vbaq"s, encoder_t::option_t::optional_int_function_t {[]() -> std::optional<int> {
-           if (!amf::lifecycle::rate_control_supports_adaptive_quantization(config::video.amd.amd_rc_h264)) {
-             return 0;
-           }
-           return config::video.amd.amd_vbaq;
-         }}},
-        {"enforce_hrd"s, &config::video.amd.amd_enforce_hrd},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {
-        // Fallback options
-        {"usage"s, 2 /* AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY */},  // Workaround for https://github.com/GPUOpen-LibrariesAndSDKs/AMF/issues/410
-      },
-      "h264_amf"s,
-    },
-    // ASYNC_TEARDOWN: like NVENC, a hung AMF session must not stall the encoder thread on
-    // mid-stream reinit; the bounded sync teardown in encode_run covers shutdown/reinit.
-    PARALLEL_ENCODING | ASYNC_TEARDOWN
-  };
-
-  encoder_t mediafoundation {
-    "mediafoundation"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
-      AV_HWDEVICE_TYPE_D3D11VA,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_D3D11,
-      AV_PIX_FMT_NV12,  // SDR 4:2:0 8-bit (only format Qualcomm supports)
-      AV_PIX_FMT_NONE,  // No HDR - Qualcomm MF only supports 8-bit
-      AV_PIX_FMT_NONE,  // No YUV444 SDR
-      AV_PIX_FMT_NONE,  // No YUV444 HDR
-      dxgi_init_avcodec_hardware_input_buffer
-    ),
-    {
-      // Common options for AV1 - Qualcomm MF encoder
-      {
-        {"hw_encoding"s, 1},
-        {"rate_control"s, "cbr"s},
-        {"scenario"s, "display_remoting"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_mf"s,
-    },
-    {
-      // Common options for HEVC - Qualcomm MF encoder
-      {
-        {"hw_encoding"s, 1},
-        {"rate_control"s, "cbr"s},
-        {"scenario"s, "display_remoting"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "hevc_mf"s,
-    },
-    {
-      // Common options for H.264 - Qualcomm MF encoder
-      {
-        {"hw_encoding"s, 1},
-        {"rate_control"s, "cbr"s},
-        {"scenario"s, "display_remoting"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "h264_mf"s,
-    },
-    PARALLEL_ENCODING | FIXED_GOP_SIZE  // MF encoder doesn't support on-demand IDR frames
-  };
-#endif
 
   encoder_t software {
     "software"sv,
@@ -2592,81 +885,6 @@ namespace video {
     H264_ONLY | PARALLEL_ENCODING | ALWAYS_REPROBE | YUV444_SUPPORT
   };
 
-#if defined(__linux__) || defined(linux) || defined(__linux) || defined(__FreeBSD__)
-  encoder_t vaapi {
-    "vaapi"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
-      AV_HWDEVICE_TYPE_VAAPI,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_VAAPI,
-      AV_PIX_FMT_NV12,
-      AV_PIX_FMT_P010,
-      AV_PIX_FMT_NONE,
-      AV_PIX_FMT_NONE,
-      vaapi_init_avcodec_hardware_input_buffer
-    ),
-    {
-      // Common options
-      {
-        {"low_power"s, 1},
-        {"async_depth"s, 1},
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {
-        // Fallback options
-        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
-      },
-      "av1_vaapi"s,
-    },
-    {
-      // Common options
-      {
-        {"low_power"s, 1},
-        {"async_depth"s, 1},
-        {"sei"s, 0},
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {
-        // Fallback options
-        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
-      },
-      "hevc_vaapi"s,
-    },
-    {
-      // Common options
-      {
-        {"low_power"s, 1},
-        {"async_depth"s, 1},
-        {"sei"s, 0},
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {
-        // Fallback options
-        {"low_power"s, 0},  // Not all VAAPI drivers expose LP entrypoints
-      },
-      "h264_vaapi"s,
-    },
-    // RC buffer size will be set in platform code if supported
-    LIMITED_GOP_SIZE | PARALLEL_ENCODING | NO_RC_BUF_LIMIT
-#if defined(__linux__) && defined(SUNSHINE_BUILD_VAAPI)
-      | OWNER_THREAD_TEARDOWN
-#endif
-  };
-#endif
-
-#ifdef __APPLE__
   encoder_t videotoolbox {
     "videotoolbox"sv,
     std::make_unique<encoder_platform_formats_avcodec>(
@@ -2736,9 +954,7 @@ namespace video {
     },
     PARALLEL_ENCODING
   };
-#endif
 
-#ifdef __APPLE__
   encoder_t videotoolbox_native {
     "videotoolbox_native"sv,
     std::make_unique<encoder_platform_formats_vt>(
@@ -2777,122 +993,16 @@ namespace video {
     },
     PARALLEL_ENCODING
   };
-#endif
-
-#ifdef SUNSHINE_BUILD_VULKAN
-  encoder_t vulkan {
-    "vulkan"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
-      AV_HWDEVICE_TYPE_VULKAN,
-      AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_VULKAN,
-      AV_PIX_FMT_NV12,
-      AV_PIX_FMT_P010,
-      AV_PIX_FMT_NONE,
-      AV_PIX_FMT_NONE,
-      vulkan_init_avcodec_hardware_input_buffer
-    ),
-    {
-      // Common options
-      {
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-        {"tune"s, &config::video.vk.tune},
-        {"rc_mode"s, &config::video.vk.rc_mode},
-        {"units"s, 0},
-        {"usage"s, "stream"s},
-        {"content"s, "rendered"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "av1_vulkan"s,
-    },
-    {
-      // Common options
-      {
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-        {"tune"s, &config::video.vk.tune},
-        {"rc_mode"s, &config::video.vk.rc_mode},
-        {"units"s, 0},
-        {"usage"s, "stream"s},
-        {"content"s, "rendered"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "hevc_vulkan"s,
-    },
-    {
-      // Common options
-      {
-        {"idr_interval"s, std::numeric_limits<int>::max()},
-        {"tune"s, &config::video.vk.tune},
-        {"rc_mode"s, &config::video.vk.rc_mode},
-        {"units"s, 0},
-        {"usage"s, "stream"s},
-        {"content"s, "rendered"s},
-      },
-      {},  // SDR-specific options
-      {},  // HDR-specific options
-      {},  // YUV444 SDR-specific options
-      {},  // YUV444 HDR-specific options
-      {},  // Fallback options
-      "h264_vulkan"s,
-    },
-    LIMITED_GOP_SIZE | PARALLEL_ENCODING
-  };
-#endif
 
   static const std::vector<encoder_t *> encoders {
-#ifdef _WIN32
-    &nvenc,
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    &nvenc,
-    &nvenc_legacy,
-#elif defined(__linux__)
-    &nvenc_legacy,
-#elif !defined(_WIN32) && !defined(__APPLE__)
-    &nvenc,
-#endif
-#ifdef _WIN32
-    &quicksync,
-    &amdvce_experimental,
-    &amdvce_ffmpeg,
-    &mediafoundation,
-#endif
-#if defined(__linux__) || defined(linux) || defined(__linux) || defined(__FreeBSD__)
-  #ifdef SUNSHINE_BUILD_VULKAN
-    &vulkan,
-  #endif
-    &vaapi,
-#endif
-#ifdef __APPLE__
     &videotoolbox_native,
     &videotoolbox,
-#endif
     &software
   };
 
   static encoder_t *chosen_encoder;
-#ifdef _WIN32
-  // A transient native initialization failure during startup probing does not
-  // permanently opt later streams out of the preferred implementation.
-  std::atomic_bool native_amf_probe_retry_allowed {false};
-#endif
   int active_hevc_mode;
   int active_av1_mode;
-#ifdef __linux__
-  static thread_local const int *capture_probe_hevc_mode = nullptr;
-
-  int hevc_mode_for_capture() {
-    return capture_probe_hevc_mode ? *capture_probe_hevc_mode : active_hevc_mode;
-  }
-#endif
   std::atomic_int active_pyrowave_mode {0};
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
@@ -2935,52 +1045,6 @@ namespace video {
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.failure_cache_key.has_value() && state.failure_count > 0;
   }
-
-#ifdef _WIN32
-  encoder_probe_adapter_hint_lease_t set_pending_virtual_display_adapter_hint(const LUID &adapter_luid) {
-    auto &state = encoder_probe_cache_state();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    const auto lease = ++state.next_pending_virtual_display_adapter_hint_lease;
-    state.pending_virtual_display_adapter_hint = adapter_luid;
-    state.pending_virtual_display_adapter_hint_lease = lease;
-    state.pending_virtual_display_adapter_hint_ready_for_verification = false;
-    BOOST_LOG(verbose)
-      << "Published pending virtual-display adapter identity "
-      << luid_cache_identity(adapter_luid)
-      << " for encoder capability matching (lease=" << lease << ").";
-    return lease;
-  }
-
-  bool mark_pending_virtual_display_adapter_hint_ready_for_verification(
-    const encoder_probe_adapter_hint_lease_t lease
-  ) {
-    auto &state = encoder_probe_cache_state();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    if (lease == 0 || state.pending_virtual_display_adapter_hint_lease != lease) {
-      return false;
-    }
-    state.pending_virtual_display_adapter_hint_ready_for_verification = true;
-    BOOST_LOG(debug)
-      << "Pending virtual-display adapter identity is ready for WGC verification (lease="
-      << lease << ").";
-    return true;
-  }
-
-  bool clear_pending_virtual_display_adapter_hint(const encoder_probe_adapter_hint_lease_t lease) {
-    auto &state = encoder_probe_cache_state();
-    std::lock_guard<std::mutex> lock(state.mutex);
-    if (lease == 0 || state.pending_virtual_display_adapter_hint_lease != lease) {
-      return false;
-    }
-    state.pending_virtual_display_adapter_hint.reset();
-    state.pending_virtual_display_adapter_hint_lease = 0;
-    state.pending_virtual_display_adapter_hint_ready_for_verification = false;
-    BOOST_LOG(verbose)
-      << "Cleared pending virtual-display adapter identity (lease="
-      << lease << ").";
-    return true;
-  }
-#endif
 
   static std::optional<int> probe_encoders_impl(safe::signal_t *shutdown);
 
@@ -3047,23 +1111,6 @@ namespace video {
     // may need time to settle. Use more retries with progressive delays.
     int max_attempts = 2;
     std::chrono::milliseconds base_delay = 200ms;
-#ifdef _WIN32
-    // The extended ladder only exists for the window right after an APPLY, and a
-    // bounded stream start has to spend that window inside the same budget the
-    // client's first-video deadline uses. Outside the window nothing changes.
-    std::optional<std::chrono::steady_clock::time_point> settle_deadline;
-    const auto ms_since_apply = display_helper_integration::ms_since_last_apply();
-    if (ms_since_apply < 5000) {
-      const auto stream_start_budget = display_helper_integration::remaining_stream_start_budget();
-      if (!stream_start_budget || *stream_start_budget > 0ms) {
-        max_attempts = 5;
-        base_delay = 300ms;
-      }
-      if (stream_start_budget) {
-        settle_deadline = std::chrono::steady_clock::now() + *stream_start_budget;
-      }
-    }
-#endif
 
     for (int x = 0; x < max_attempts; ++x) {
       disp.reset();
@@ -3076,12 +1123,6 @@ namespace video {
       // The capture code depends on us to sleep between failures.
       // Use progressive delays for topology changes to give the display time to settle.
       auto delay = base_delay + std::chrono::milliseconds(x * 100);
-#ifdef _WIN32
-      if (settle_deadline) {
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*settle_deadline - std::chrono::steady_clock::now());
-        delay = std::max(0ms, std::min(delay, remaining));
-      }
-#endif
       std::this_thread::sleep_for(delay);
     }
   }
@@ -3143,34 +1184,11 @@ namespace video {
 
     // If we now have no displays, let's put the old display array back and fail
     if (display_names.empty() && !old_display_names.empty()) {
-#ifdef _WIN32
-      // During a topology change (e.g. display helper just applied ensure_only_display),
-      // DXGI may temporarily report no displays. Don't fall back to stale names that
-      // include now-disabled physical displays — this causes the reinit loop to waste
-      // time trying to init on unavailable outputs. Instead, use the configured output
-      // name so the reinit loop targets the correct display.
-      const auto ms_since_apply = display_helper_integration::ms_since_last_apply();
-      if (ms_since_apply < 5000 && !output_name.empty()) {
-        if (log_failure) {
-          BOOST_LOG(info) << "No displays found after reenumeration during topology change; "
-                          << "using configured output ["sv << output_name << "] instead of stale list"sv;
-        }
-        display_names.clear();
-        display_names.emplace_back(output_name);
-      } else {
-        if (log_failure) {
-          BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
-        }
-        display_names = std::move(old_display_names);
-        return;
-      }
-#else
       if (log_failure) {
         BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
       }
       display_names = std::move(old_display_names);
       return;
-#endif
     } else if (display_names.empty()) {
       display_names.emplace_back(output_name);
     }
@@ -3262,9 +1280,6 @@ namespace video {
     const std::optional<std::string> output;
     std::optional<std::string> manual_output;
     std::function<bool()> running;
-#ifdef SUNSHINE_BUILD_DRM
-    platf::display_switch_source_e manual_source {};
-#endif
     std::chrono::steady_clock::time_point retry_deadline {};
 
     std::optional<std::string> select_switch(
@@ -3272,25 +1287,6 @@ namespace video {
       int requested, const std::vector<std::string> &current_names,
       std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 3s
     ) {
-#ifdef SUNSHINE_BUILD_DRM
-      if (output && requested >= 0) {
-        // F-keys refer to the normal backend's published order. Only an explicit
-        // request may consult it while the game owns a private KMS connector.
-        platf::display_switch_source_e source;
-        const auto names = platf::display_switch_targets(dev_type, source, {deadline, running});
-        auto chosen = policy::select_manual_display_output(selection, requested, names);
-        if (chosen && (chosen->empty() || std::ranges::count(names, *chosen) != 1)) return std::nullopt;
-        if (chosen) {
-          manual_source = source;
-          if (*chosen == *output || (source != platf::display_switch_source_e::kms && *chosen == output->substr(output->find(':') + 1))) {
-            manual_output.reset();
-          } else {
-            manual_output = chosen;
-          }
-        }
-        return chosen;
-      }
-#endif
       return policy::select_manual_display_output(selection, requested, current_names);
     }
 
@@ -3299,60 +1295,7 @@ namespace video {
       std::vector<std::string> &names, int &index,
       safe::event_t<int> &switch_event, std::uint64_t &generation, std::size_t failures
     ) {
-#ifdef SUNSHINE_BUILD_DRM
-      if (failures == 0) retry_deadline = std::chrono::steady_clock::now() + 3s;
-      const platf::capture_deadline_t limits {retry_deadline, running};
-      if (!limits.active()) return nullptr;
-      names = platf::kms_capture_targets(dev_type, limits);
-      if (auto requested = switch_event.view_if_newer(generation)) {
-        select_switch(dev_type, policy::capture_selection_e::exclusive_private, *requested, names, retry_deadline);
-      }
-      bool open_with_kms = true;
-      std::optional<int> selected;
-      if (manual_output) {
-        if (manual_source == platf::display_switch_source_e::kms) {
-          selected = policy::resolve_display_output(*manual_output, names);
-        } else {
-          platf::display_switch_source_e source;
-          auto public_names = platf::display_switch_targets(dev_type, source, limits);
-          if (source == manual_source && std::ranges::count(public_names, *manual_output) == 1) {
-            selected = policy::resolve_display_output(*manual_output, public_names);
-          }
-          if (selected) {
-            open_with_kms = false;
-            names = std::move(public_names);
-          }
-        }
-        if (!selected) manual_output.reset();
-      }
-      index = selected ? *selected : policy::resolve_display_output(*output, names).value_or(-1);
-      if (index < 0 || !limits.active()) return nullptr;
-
-      std::shared_ptr<platf::display_t> display;
-      if (open_with_kms) {
-        display = platf::kms_display(dev_type, names[index], config, limits);
-      } else {
-        const auto open_name = manual_source == platf::display_switch_source_e::indexed ? std::to_string(index) : names[index];
-        display = platf::display(dev_type, open_name, config);
-        // Compositor backends may successfully open their first output after a hotplug.
-        if (display && display->captured_connector != *manual_output) display.reset();
-      }
-      if (!display && selected) {
-        BOOST_LOG(warning) << "Cannot open selected monitor '" << names[index] << "'. Returning to private display '" << *output << "'.";
-        manual_output.reset();
-        if (!open_with_kms) names = platf::kms_capture_targets(dev_type, limits);
-        index = policy::resolve_display_output(*output, names).value_or(-1);
-        if (index >= 0) display = platf::kms_display(dev_type, names[index], config, limits);
-      }
-      if (!limits.active()) return nullptr;
-      if (display) {
-        display->recovery_capture_instance = capture_recovery::observations().begin_capture();
-        BOOST_LOG(info) << "Capture worker opened output '" << names[index] << "' for private display '" << *output << "'.";
-      }
-      return display;
-#else
       return nullptr;
-#endif
     }
 
     bool wait_for_retry(std::size_t &failures) {
@@ -3418,16 +1361,6 @@ namespace video {
 
     auto capture_pacing_for_display = [&]() {
       capture_pacing_context_t pacing;
-#ifdef _WIN32
-      pacing.adjust_to_display = true;
-      if (auto *windows_display = dynamic_cast<platf::dxgi::display_base_t *>(disp.get())) {
-        pacing.display_refresh = {
-          static_cast<int>(windows_display->display_refresh_rate.Numerator),
-          static_cast<int>(windows_display->display_refresh_rate.Denominator)
-        };
-        pacing.rounded_refresh = windows_display->display_refresh_rate_rounded;
-      }
-#endif
       return pacing;
     };
 
@@ -3506,28 +1439,15 @@ namespace video {
 
     std::vector<std::optional<std::chrono::steady_clock::time_point>> imgs_used_timestamps;
     auto release_image_pool = [&]() {
-#ifdef _WIN32
-      std::vector<std::shared_ptr<platf::img_t>> d3d_images;
-#endif
 
       for (auto &img : imgs) {
         if (!img) {
           continue;
         }
 
-#ifdef _WIN32
-        if (is_d3d_capture_image(img)) {
-          d3d_images.emplace_back(std::move(img));
-          continue;
-        }
-#endif
-
         img.reset();
       }
 
-#ifdef _WIN32
-      release_d3d_capture_images_async(std::move(d3d_images));
-#endif
       imgs_used_timestamps.clear();
     };
     auto release_image_pool_guard = util::fail_guard([&]() {
@@ -3536,13 +1456,6 @@ namespace video {
 
     const std::chrono::seconds trim_timeot = 3s;
     auto trim_imgs = [&]() {
-#ifdef _WIN32
-      if (std::any_of(std::begin(imgs), std::end(imgs), [](const auto &img) {
-            return img && is_d3d_capture_image(img);
-          })) {
-        return;
-      }
-#endif
 
       // count allocated and used within current pool
       size_t allocated_count = 0;
@@ -3663,11 +1576,6 @@ namespace video {
       const bool event_driven_capture = disp->is_event_driven_capture();
 
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
-#ifdef _WIN32
-        if (frame_captured && img && display_p >= 0 && static_cast<std::size_t>(display_p) < display_names.size()) {
-          observe_recovery_capture_frame(display_names[display_p], disp->recovery_capture_instance);
-        }
-#endif
         if (event_driven_capture) {
           bool new_context_needs_frame = false;
           while (auto pending_context = capture_ctx_queue->pop(0ms)) {
@@ -3767,14 +1675,6 @@ namespace video {
             // connected. These surfaces hold no display reference, so deferring them does not
             // block the use_count() wait below; hold them until every encoder has dropped its
             // display reference, then free them once no device still has them open.
-#ifdef _WIN32
-            std::vector<std::shared_ptr<platf::img_t>> deferred_d3d_images;
-            for (auto &img : imgs) {
-              if (img && is_d3d_capture_image(img)) {
-                deferred_d3d_images.emplace_back(std::move(img));
-              }
-            }
-#endif
             release_image_pool();
 
             // display_wp is modified in this thread only
@@ -3786,11 +1686,6 @@ namespace video {
               // slow or hung driver call. Spinning here until those threads are force-joined
               // is what lets a wedged reinit escalate into the 10s teardown watchdog crash.
               if (!capture_ctx_queue->running()) {
-#ifdef _WIN32
-                // Don't block this bail-out on a synchronous D3D teardown; hand the deferred
-                // surfaces to the async releaser as the old code path did.
-                release_d3d_capture_images_async(std::move(deferred_d3d_images));
-#endif
                 return;
               }
 
@@ -3811,19 +1706,6 @@ namespace video {
 
               std::this_thread::sleep_for(20ms);
             }
-
-#ifdef _WIN32
-            // Every encoder device has now released the shared capture surfaces (their
-            // display references reached zero above), so it is safe to free them. Done
-            // synchronously on this thread rather than on a detached thread, so no surface
-            // is freed while another device still references it or while it is still queued
-            // for GPU eviction during the mode change. Take the teardown mutex so this free
-            // cannot overlap an async d3dRelease thread still draining a previous generation.
-            {
-              std::lock_guard lg {encode_session_teardown_mutex};
-              deferred_d3d_images.clear();
-            }
-#endif
 
             // Metadata was observed by this exact capture instance. Let it
             // advance that observation only after every old encoder released
@@ -4013,116 +1895,6 @@ namespace video {
     return 0;
   }
 
-  int encode_nvenc(
-    int64_t frame_nr,
-    nvenc_encode_session_t &session,
-    safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
-    std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> capture_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp
-  ) {
-    auto encoded_frame = session.encode_frame(frame_nr);
-    if (encoded_frame.data.empty()) {
-      BOOST_LOG(error) << "NvENC returned empty packet";
-      return -1;
-    }
-
-    auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
-    packet->channel_data = channel_data;
-    packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
-    packet->frame_timestamp = frame_timestamp;
-    packet->capture_timestamp = capture_timestamp ? capture_timestamp : frame_timestamp;
-    packet->host_processing_timestamp = host_processing_timestamp;
-    if (webrtc_stream::has_active_sessions()) {
-      webrtc_stream::submit_video_packet(*packet);
-    }
-    packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
-    packets->raise(std::move(packet));
-
-    return 0;
-  }
-
-  void deliver_amf_frames(
-    int64_t submitted_frame_nr,
-    amf_encode_session_t &session,
-    std::vector<amf::amf_encoded_frame> &encoded_frames,
-    safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data
-  ) {
-    for (auto &encoded_frame : encoded_frames) {
-      if (encoded_frame.data.empty()) {
-        continue;
-      }
-
-      // frame_nr != frame_index is expected when this batch is catching up after a
-      // transient delay. Only a non-monotonic emitted index is a real desync.
-      if (!session.note_emitted_index(encoded_frame.frame_index)) {
-        BOOST_LOG(warning) << "AMF emitted frame index regression: " << encoded_frame.frame_index
-                           << " (submitted " << submitted_frame_nr << ")";
-      }
-
-      // Stamp every packet with the timestamps of the frame it actually carries,
-      // including earlier frames drained in the same catch-up batch.
-      const auto ts = session.take_frame_timestamps(encoded_frame.frame_index);
-
-      auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
-      packet->channel_data = channel_data;
-      packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
-      packet->frame_timestamp = ts.frame_timestamp;
-      packet->capture_timestamp = ts.capture_timestamp ? ts.capture_timestamp : ts.frame_timestamp;
-      packet->host_processing_timestamp = ts.host_processing_timestamp;
-      if (webrtc_stream::has_active_sessions()) {
-        webrtc_stream::submit_video_packet(*packet);
-      }
-      packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
-      packets->raise(std::move(packet));
-    }
-  }
-
-  int encode_amf(
-    int64_t frame_nr,
-    amf_encode_session_t &session,
-    safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
-    std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> capture_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp
-  ) {
-    // A completion can race the pre-conversion output drain. Deliver the older
-    // packet first, then give the retained fresh capture one submission attempt
-    // before the outer loop consumes another image/index. Never retry accepted
-    // input or loop through persistent backpressure; ordinary drops stay visible.
-    for (int attempt = 0; attempt < 2; ++attempt) {
-      // Stash this frame's timestamps before submitting; the encoder is pipelined and
-      // emits an earlier frame, so the packet is stamped from this map by emitted index.
-      session.store_frame_timestamps((uint64_t) frame_nr, {frame_timestamp, capture_timestamp, host_processing_timestamp});
-
-      auto encode_result = session.encode_frames(frame_nr);
-      auto &encoded_frames = encode_result.frames;
-      if (!encode_result.input_accepted) {
-        session.discard_frame_timestamps((uint64_t) frame_nr);
-      }
-      if (encode_result.fatal || std::any_of(encoded_frames.begin(), encoded_frames.end(), [](const auto &frame) { return frame.fatal; })) {
-        BOOST_LOG(error) << "AMF encoder entered an unrecoverable state, requesting reinit";
-        return -1;
-      }
-      if (encoded_frames.empty()) {
-        // No output this call (pipeline still filling or transient stall); not fatal.
-        // The stashed timestamps stay until this frame is actually emitted.
-        return 0;
-      }
-
-      deliver_amf_frames(frame_nr, session, encoded_frames, packets, channel_data);
-      if (encode_result.input_accepted || !session.has_fresh_conversion()) {
-        return 0;
-      }
-    }
-
-    return 0;
-  }
-
-#ifdef __APPLE__
   int encode_vt(
     int64_t frame_nr,
     vt_encode_session_t &session,
@@ -4151,7 +1923,6 @@ namespace video {
 
     return 0;
   }
-#endif
 
   int encode(
     int64_t frame_nr,
@@ -4167,43 +1938,13 @@ namespace video {
     int result = -1;
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
       result = encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
-    } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
-      result = encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
-    } else if (auto amf_session = dynamic_cast<amf_encode_session_t *>(&session)) {
-      result = encode_amf(frame_nr, *amf_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
-#ifdef __APPLE__
     } else if (auto vt_session = dynamic_cast<vt_encode_session_t *>(&session)) {
       result = encode_vt(frame_nr, *vt_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
-#endif
     }
 
     encode_duration_logger.collect_and_log(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_start).count());
     return result;
   }
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  /**
-   * @brief Synthesize Rec.2020/D65 HDR10 metadata for an RTX HDR (SDR->HDR) stream.
-   *
-   * RTX HDR captures an SDR source and post-processes it to HDR, so the capture display's own
-   * luminance metadata is irrelevant -- the client (and the encoded SEI) must advertise the HDR
-   * volume the TrueHDR conversion targets, not whatever the panel reports. Shared by every
-   * HDR-metadata producer so the bitstream SEI and the control-channel metadata stay consistent.
-   */
-  SS_HDR_METADATA synthesize_rtx_hdr_metadata(const int peak_nits) {
-    const auto safe_peak_nits = static_cast<uint16_t>(std::clamp(peak_nits, 400, 2000));
-    SS_HDR_METADATA m {};
-    m.displayPrimaries[0] = {35400, 14600};  // R (Rec.2020, normalized to 50000)
-    m.displayPrimaries[1] = {8500, 39850};  // G
-    m.displayPrimaries[2] = {6550, 2300};  // B
-    m.whitePoint = {15635, 16450};  // D65
-    m.maxDisplayLuminance = safe_peak_nits;  // nits
-    m.minDisplayLuminance = 1;  // 1/10000th nit (~0)
-    m.maxContentLightLevel = safe_peak_nits;  // nits
-    m.maxFrameAverageLightLevel = safe_peak_nits / 4;  // nits
-    return m;
-  }
-#endif
 
   // Raise hdr_info unless it matches what this session last raised. Some clients
   // (moonlight-xbox) perform a full HDMI display mode-set for every HDR mode message,
@@ -4217,206 +1958,6 @@ namespace video {
     last_hdr_info = *hdr_info;
     event->raise(std::move(hdr_info));
   }
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  bool refresh_rtx_hdr_metadata_if_needed(
-    config_t &config,
-    encode_session_t *encode_session,
-    safe::mail_raw_t::event_t<hdr_info_t> &hdr_event,
-    std::optional<hdr_info_raw_t> &last_hdr_info,
-    rtx_hdr_metadata_refresh_state_t &refresh_state
-  ) {
-    using namespace std::chrono_literals;
-
-    if (!config.rtx_hdr_active) {
-      return false;
-    }
-
-    const auto live_state = platf::rtx_hdr::live_output_metadata_state();
-    if (live_state.generation == 0) {
-      return false;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    if (live_state.generation != refresh_state.observed_generation) {
-      refresh_state.observed_generation = live_state.generation;
-      const int new_peak_nits = std::clamp(live_state.peak_brightness, 400, 2000);
-      if (refresh_state.pending_peak_nits != new_peak_nits) {
-        refresh_state.pending_peak_nits = new_peak_nits;
-        refresh_state.stable_since = now;
-      }
-    }
-
-    // Live sliders may publish several intermediate values while being dragged. Wait
-    // for the peak to settle so clients that mode-set on HDR messages see one update.
-    if (refresh_state.pending_peak_nits == 0 || now - refresh_state.stable_since < 250ms) {
-      return false;
-    }
-
-    const int peak_nits = refresh_state.pending_peak_nits;
-    refresh_state.pending_peak_nits = 0;
-    if (config.rtx_hdr_peak_nits == peak_nits) {
-      return false;
-    }
-
-    config.rtx_hdr_peak_nits = peak_nits;
-    const auto metadata = synthesize_rtx_hdr_metadata(peak_nits);
-    if (encode_session) encode_session->set_hdr_metadata(metadata);
-    raise_hdr_info_if_changed(
-      hdr_event,
-      last_hdr_info,
-      std::make_unique<hdr_info_raw_t>(true, metadata)
-    );
-    BOOST_LOG(info) << "RTX HDR: updated live HDR10 metadata to peak " << peak_nits << " nits; forcing IDR.";
-    return true;
-  }
-#endif
-
-#ifdef _WIN32
-  struct amf_main10_compatibility_override_t {
-    avcodec_buffer_t device_ref;
-    AVAMFDeviceContext *device_context;
-    std::int64_t runtime_version;
-  };
-
-  // AMF packs a version as major << 48 | minor << 32 | release << 16 | build, with each
-  // field 16 bits wide (see AMF/core/Version.h). Decode it so logs are human-readable.
-  static std::string describe_amf_version(std::int64_t version) {
-    std::ostringstream description;
-    description << AMF_GET_MAJOR_VERSION(version) << '.'
-                << AMF_GET_MINOR_VERSION(version) << '.'
-                << AMF_GET_SUBMINOR_VERSION(version) << '.'
-                << AMF_GET_BUILD_VERSION(version);
-    return description.str();
-  }
-
-  // FFmpeg exposes the AMF runtime version only once a device context exists, and that
-  // context is derived for the validated adapter alone. Query the runtime directly so
-  // every AMD HEVC Main10 attempt records the version the decision was made against,
-  // whichever way the decision goes.
-  static void log_amf_runtime_version(const DXGI_ADAPTER_DESC &adapter_desc) {
-    HMODULE amfrt = LoadLibraryW(AMF_DLL_NAME);
-    if (!amfrt) {
-      BOOST_LOG(info) << "AMF Main10 override: " << AMF_DLL_NAMEA << " could not be loaded; AMF runtime version unknown.";
-      return;
-    }
-
-    auto unload_amfrt = util::fail_guard([amfrt]() {
-      FreeLibrary(amfrt);
-    });
-
-    auto query_version = (AMFQueryVersion_Fn) GetProcAddress(amfrt, AMF_QUERY_VERSION_FUNCTION_NAME);
-    amf_uint64 version = 0;
-    if (!query_version || query_version(&version) != AMF_OK) {
-      BOOST_LOG(info) << "AMF Main10 override: " << AMF_QUERY_VERSION_FUNCTION_NAME
-                      << "() unavailable or failed; AMF runtime version unknown.";
-      return;
-    }
-
-    BOOST_LOG(info) << "AMF Main10 override: AMF runtime version "
-                    << describe_amf_version(static_cast<std::int64_t>(version)) << " on adapter "
-                    << std::hex << adapter_desc.VendorId << ':' << adapter_desc.DeviceId << std::dec << '.';
-  }
-
-  static std::optional<amf_main10_compatibility_override_t> enable_amf_main10_compatibility_override(
-    AVCodecContext *codec_context,
-    AVBufferRef *d3d_device_ref
-  ) {
-    constexpr UINT kAmdVendorId = 0x1002;
-    constexpr UINT kRadeonPro5500XtDeviceId = 0x7340;
-    // Only the low 16 bits of the packed version hold the build number, so masking them
-    // off compares major.minor.release alone. FFmpeg's amfenc P010 guard is a blanket
-    // ">= 1.4.32" check, so every 1.4.31.x build is refused identically and needs the
-    // same override; masking keeps 1.4.31.5 from silently falling through. Runtimes at
-    // 1.4.32.0 or newer mask to a different value and are correctly left alone.
-    constexpr std::int64_t kBuildFieldMask = 0xFFFF;
-    constexpr std::int64_t kCompatibleRuntime = AMF_MAKE_FULL_VERSION(1, 4, 31, 0);
-    constexpr std::int64_t kFfmpegMain10Minimum = AMF_MAKE_FULL_VERSION(1, 4, 32, 0);
-
-    if (!codec_context || !d3d_device_ref || !d3d_device_ref->data) {
-      return std::nullopt;
-    }
-
-    auto *device_context = reinterpret_cast<AVHWDeviceContext *>(d3d_device_ref->data);
-    if (device_context->type != AV_HWDEVICE_TYPE_D3D11VA) {
-      return std::nullopt;
-    }
-
-    auto *d3d_context = reinterpret_cast<AVD3D11VADeviceContext *>(device_context->hwctx);
-    if (!d3d_context || !d3d_context->device) {
-      return std::nullopt;
-    }
-
-    platf::dxgi::dxgi_t dxgi_device;
-    using dxgi_adapter_t = util::safe_ptr<IDXGIAdapter, platf::dxgi::Release<IDXGIAdapter>>;
-    dxgi_adapter_t dxgi_adapter;
-    if (FAILED(d3d_context->device->QueryInterface(IID_PPV_ARGS(&dxgi_device))) ||
-        FAILED(dxgi_device->GetAdapter(&dxgi_adapter))) {
-      return std::nullopt;
-    }
-
-    DXGI_ADAPTER_DESC adapter_desc {};
-    if (FAILED(dxgi_adapter->GetDesc(&adapter_desc))) {
-      return std::nullopt;
-    }
-
-    log_amf_runtime_version(adapter_desc);
-
-    // Fail closed on anything but the one adapter this workaround has been validated
-    // against, before an AMF device context is derived.
-    if (adapter_desc.VendorId != kAmdVendorId || adapter_desc.DeviceId != kRadeonPro5500XtDeviceId) {
-      BOOST_LOG(info) << "AMF Main10 override: adapter " << std::hex << adapter_desc.VendorId << ':'
-                      << adapter_desc.DeviceId << std::dec
-                      << " is not the validated Radeon Pro 5500 XT (1002:7340); leaving FFmpeg's AMF Main10 gate untouched.";
-      return std::nullopt;
-    }
-
-    avcodec_buffer_t amf_device_ref;
-    if (auto status = av_hwdevice_ctx_create_derived(&amf_device_ref, AV_HWDEVICE_TYPE_AMF, d3d_device_ref, 0)) {
-      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
-      BOOST_LOG(warning) << "AMF Main10 override: failed to derive AMF device context for Radeon Pro 5500 XT Main10 compatibility: "
-                         << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, status);
-      return std::nullopt;
-    }
-
-    auto *amf_hw_device = reinterpret_cast<AVHWDeviceContext *>(amf_device_ref->data);
-    if (!amf_hw_device || amf_hw_device->type != AV_HWDEVICE_TYPE_AMF) {
-      return std::nullopt;
-    }
-
-    auto *amf_context = reinterpret_cast<AVAMFDeviceContext *>(amf_hw_device->hwctx);
-    if (!amf_context) {
-      return std::nullopt;
-    }
-
-    const auto runtime_version = amf_context->version;
-    if ((runtime_version & ~kBuildFieldMask) != kCompatibleRuntime) {
-      BOOST_LOG(info) << "AMF Main10 override: AMF runtime " << describe_amf_version(runtime_version)
-                      << " is outside the targeted 1.4.31.x range (FFmpeg requires "
-                      << describe_amf_version(kFfmpegMain10Minimum)
-                      << " for P010); leaving FFmpeg's AMF Main10 gate untouched.";
-      return std::nullopt;
-    }
-
-    codec_context->hw_device_ctx = av_buffer_ref(amf_device_ref.get());
-    if (!codec_context->hw_device_ctx) {
-      return std::nullopt;
-    }
-
-    // FFmpeg applies its 1.4.32 guard to every P010 encoder, but issue artifacts
-    // prove this exact adapter/runtime tuple can stream HEVC Main10. Present the
-    // guarded version only during codec validation, then restore the real value.
-    amf_context->version = kFfmpegMain10Minimum;
-    BOOST_LOG(info) << "AMF Main10 override: reporting AMF " << describe_amf_version(kFfmpegMain10Minimum)
-                    << " to FFmpeg during codec validation (real runtime " << describe_amf_version(runtime_version)
-                    << ") so HEVC Main10/HDR is not refused.";
-    return amf_main10_compatibility_override_t {
-      std::move(amf_device_ref),
-      amf_context,
-      runtime_version
-    };
-  }
-#endif
 
   std::unique_ptr<avcodec_encode_session_t> make_avcodec_encode_session(
     platf::display_t *disp,
@@ -4476,20 +2017,6 @@ namespace video {
     // to try applying each set.
     avcodec_ctx_t ctx;
     for (int retries = 0; retries < 2; retries++) {
-#ifdef _WIN32
-      std::optional<amf_main10_compatibility_override_t> amf_main10_compatibility_override;
-      // The override mutates AMF runtime state that must be handed back before this
-      // iteration ends, and avcodec_open2() is several hundred lines away with option
-      // handling in between. Tie the restore to the iteration scope so the fallback
-      // retry, the early return and any exception all restore the real version.
-      auto restore_amf_main10_compatibility_override = util::fail_guard([&amf_main10_compatibility_override]() {
-        if (amf_main10_compatibility_override) {
-          amf_main10_compatibility_override->device_context->version =
-            amf_main10_compatibility_override->runtime_version;
-          amf_main10_compatibility_override.reset();
-        }
-      });
-#endif
       ctx.reset(avcodec_alloc_context3(codec));
       ctx->width = config.width;
       ctx->height = config.height;
@@ -4618,18 +2145,6 @@ namespace video {
           ctx->hw_frames_ctx = av_buffer_ref(frame_ref.get());
         }
 
-#ifdef _WIN32
-        // Only the FFmpeg-based rollback encoder reaches this function; native
-        // "amdvce_experimental" builds on encoder_platform_formats_amf and never gets here.
-        if (encoder.name == "amdvce_ffmpeg"sv &&
-            config.videoFormat == 1 &&
-            config.dynamicRange &&
-            sw_fmt == AV_PIX_FMT_P010) {
-          amf_main10_compatibility_override =
-            enable_amf_main10_compatibility_override(ctx.get(), encoding_stream_context.get());
-        }
-#endif
-
         ctx->slices = config.slicesPerFrame;
       } else /* software */ {
         ctx->pix_fmt = sw_fmt;
@@ -4730,11 +2245,6 @@ namespace video {
         } else {
           buffer_size = bitrate / std::max(1, config.framerate);
 
-#ifndef __APPLE__
-          if (encoder.name == "nvenc" && config::video.nv_legacy.vbv_percentage_increase > 0) {
-            buffer_size += buffer_size * config::video.nv_legacy.vbv_percentage_increase / 100;
-          }
-#endif
         }
         ctx->rc_buffer_size = static_cast<int>(std::min<std::int64_t>(buffer_size, std::numeric_limits<int>::max()));
       }
@@ -4843,214 +2353,14 @@ namespace video {
     return session;
   }
 
-  std::unique_ptr<nvenc_encode_session_t> make_nvenc_encode_session(const config_t &client_config, std::unique_ptr<platf::nvenc_encode_device_t> encode_device) {
-    if (!encode_device->init_encoder(client_config, encode_device->colorspace)) {
-      if (!encode_device->prepare_to_destroy()) {
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-        native_nvenc_runtime_quarantined.store(true, std::memory_order_release);
-#endif
-        (void) encode_device.release();
-        BOOST_LOG(error) << "NvEnc: failed initialization could not be torn down; quarantining native NVENC and the complete device until process exit"sv;
-      }
-      return nullptr;
-    }
-
-    return std::make_unique<nvenc_encode_session_t>(std::move(encode_device));
-  }
-
   using initialization_cancel_t = std::function<bool()>;
 
-  bool acquire_amf_initialization_fence_until(
-    std::chrono::steady_clock::time_point deadline,
-    const initialization_cancel_t &cancelled) {
-    while (!cancelled() && std::chrono::steady_clock::now() < deadline) {
-      const auto remaining = deadline - std::chrono::steady_clock::now();
-      const auto poll_interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(50ms);
-      if (native_amf_lifecycle_gate.begin_initialization_for(std::min(remaining, poll_interval))) return true;
-      if (native_amf_lifecycle_gate.is_quarantined()) return false;
-    }
-    return false;
-  }
-
-  template<typename Owned>
-  void defer_contended_amf_teardown(
-    Owned owned,
-    std::shared_ptr<platf::display_t> display_lease,
-    std::string_view reason);
-
-  std::unique_ptr<amf_encode_session_t> make_amf_encode_session(
-    const config_t &client_config,
-    std::unique_ptr<platf::amf_encode_device_t> encode_device,
-    std::chrono::steady_clock::time_point deadline,
-    const initialization_cancel_t &cancelled,
-    bool &operation_cancelled,
-    bool &gate_contended,
-    amf::lifecycle::initialization_failure_e &failure) {
-    failure = amf::lifecycle::initialization_failure_e::device_or_capture;
-    operation_cancelled = false;
-    gate_contended = false;
-    // Native AMF can wedge inside Init/Terminate on a damaged driver. Run the
-    // entire initialization attempt on an owning worker so probes, failed init,
-    // and real-session fallback all regain control within one watchdog interval.
-    // The caller already keeps the display alive for this synchronous wait. Do
-    // not also leave it inside a worker that may be detached after the watchdog:
-    // that stale owner would permanently block the next display generation.
-    if (native_amf_lifecycle_gate.is_quarantined()) {
-      BOOST_LOG(error) << "AMF: native runtime is quarantined after a watchdog timeout; refusing to re-enter the AMD runtime"sv;
-      return nullptr;
-    }
-
-    const auto gate_deadline = std::min(deadline, std::chrono::steady_clock::now() + 1s);
-    if (!acquire_amf_initialization_fence_until(gate_deadline, cancelled)) {
-      operation_cancelled = cancelled();
-      gate_contended = !operation_cancelled && !native_amf_lifecycle_gate.is_quarantined();
-      BOOST_LOG(warning) << "AMF: native initialization could not acquire the AMD runtime fence before the session deadline"sv;
-      return nullptr;
-    }
-    if (cancelled()) {
-      operation_cancelled = true;
-      native_amf_lifecycle_gate.cancel_initialization();
-      return nullptr;
-    }
-    if (deadline - std::chrono::steady_clock::now() < 1s) {
-      gate_contended = true;
-      native_amf_lifecycle_gate.cancel_initialization();
-      BOOST_LOG(warning) << "AMF: native initialization skipped because gate contention left less than one second of vendor budget"sv;
-      return nullptr;
-    }
-
-    std::optional<amf::amf_hdr_metadata> resolved_hdr_metadata;
-    if (colorspace_is_hdr(encode_device->colorspace)) {
-      if (encode_device->hdr_metadata_valid) {
-        const auto &hdr_metadata = encode_device->hdr_metadata;
-        amf::amf_hdr_metadata amf_metadata;
-        for (int i = 0; i < 3; i++) {
-          amf_metadata.displayPrimaries[i].x = hdr_metadata.displayPrimaries[i].x;
-          amf_metadata.displayPrimaries[i].y = hdr_metadata.displayPrimaries[i].y;
-        }
-        amf_metadata.whitePoint.x = hdr_metadata.whitePoint.x;
-        amf_metadata.whitePoint.y = hdr_metadata.whitePoint.y;
-        amf_metadata.maxDisplayLuminance = hdr_metadata.maxDisplayLuminance;
-        amf_metadata.minDisplayLuminance = hdr_metadata.minDisplayLuminance;
-        amf_metadata.maxContentLightLevel = hdr_metadata.maxContentLightLevel;
-        amf_metadata.maxFrameAverageLightLevel = hdr_metadata.maxFrameAverageLightLevel;
-        resolved_hdr_metadata = amf_metadata;
-      } else {
-        BOOST_LOG(warning) << "AMF: no resolved HDR metadata is available for the native bitstream"sv;
-      }
-    }
-
-    auto display_lease = encode_device->release_display_lease_for_initialization();
-    auto handoff = std::make_shared<amf::lifecycle::worker_handoff_t<std::unique_ptr<platf::amf_encode_device_t>>>();
-    const auto colorspace = encode_device->colorspace;
-    auto worker_failure = std::make_shared<amf::lifecycle::initialization_failure_e>(
-      amf::lifecycle::initialization_failure_e::device_or_capture);
-    std::thread initialization_thread;
-    try {
-      initialization_thread = std::thread {
-        [encode_device = std::move(encode_device), client_config, colorspace, resolved_hdr_metadata, handoff, worker_failure]() mutable {
-          bool handed_off_to_caller = false;
-          auto initialization_gate = util::fail_guard([&handed_off_to_caller]() {
-            if (!handed_off_to_caller) {
-              native_amf_lifecycle_gate.cancel_initialization();
-            }
-          });
-          auto owned_encode_device = std::move(encode_device);
-          try {
-            const bool hardware_ready = owned_encode_device->initialize_hardware_device();
-            const bool encoder_ready = hardware_ready && owned_encode_device->init_encoder(client_config, colorspace);
-            const bool output_ready = encoder_ready && owned_encode_device->finish_encoder_initialization(client_config, colorspace);
-            if (!output_ready) {
-              *worker_failure = encoder_ready ? amf::lifecycle::initialization_failure_e::conversion :
-                                               owned_encode_device->initialization_failure;
-              // Failure destruction is part of this same watchdog interval. Only
-              // publish failure after the D3D/AMF resources are gone, so legacy
-              // fallback cannot race a still-unwinding native runtime.
-              owned_encode_device.reset();
-              handoff->publish(nullptr);
-              return;
-            }
-            if (resolved_hdr_metadata && owned_encode_device->amf &&
-                !owned_encode_device->amf->set_hdr_metadata(resolved_hdr_metadata)) {
-              BOOST_LOG(warning) << "AMF: HDR stream will continue without mastering metadata"sv;
-            }
-            handed_off_to_caller = handoff->publish(std::move(owned_encode_device));
-          } catch (const std::exception &err) {
-            BOOST_LOG(error) << "AMF: native initialization exception: " << err.what();
-            owned_encode_device.reset();
-            handoff->publish(nullptr);
-          } catch (...) {
-            BOOST_LOG(error) << "AMF: native initialization failed with an unknown exception"sv;
-            owned_encode_device.reset();
-            handoff->publish(nullptr);
-          }
-        }
-      };
-    } catch (const std::system_error &err) {
-      native_amf_lifecycle_gate.cancel_initialization();
-      BOOST_LOG(error) << "AMF: could not start native initialization worker: " << err.what();
-      return nullptr;
-    }
-
-    bool handoff_cancelled = false;
-    auto accepted = handoff->accept_until(deadline, cancelled, &handoff_cancelled);
-    if (!accepted) {
-      operation_cancelled = handoff_cancelled;
-      if (!handoff_cancelled) {
-        native_amf_lifecycle_gate.quarantine_initialization();
-        BOOST_LOG(error) << "AMF: native encoder initialization exceeded the vendor deadline; worker will reap ownership"sv;
-      } else {
-        BOOST_LOG(info) << "AMF: native encoder initialization cancelled; worker will reap ownership without quarantining AMD"sv;
-      }
-      initialization_thread.detach();
-      return nullptr;
-    }
-
-    encode_device = std::move(*accepted);
-    if (!encode_device) {
-      initialization_thread.join();
-      failure = *worker_failure;
-      return nullptr;
-    }
-    initialization_thread.join();
-
-    if (!native_amf_lifecycle_gate.finish_initialization()) {
-      BOOST_LOG(error) << "AMF: initialization completed after a teardown/quarantine fence; discarding the native device"sv;
-      const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-      switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-        case amf::lifecycle::teardown_admission_e::granted:
-          break;
-        case amf::lifecycle::teardown_admission_e::quarantined:
-          (void) encode_device.release();
-          return nullptr;
-        case amf::lifecycle::teardown_admission_e::contended:
-          defer_contended_amf_teardown(std::move(encode_device), std::move(display_lease), "discarded native device"sv);
-          return nullptr;
-      }
-      // Fresh destruction budget once the fence is held — gate contention is
-      // not driver teardown time.
-      const bool discarded = amf::lifecycle::run_with_timeout(
-        [encode_device = std::move(encode_device)]() mutable {
-          encode_device.reset();
-        },
-        5s);
-      native_amf_lifecycle_gate.finish_teardown(discarded);
-      return nullptr;
-    }
-    encode_device->restore_display_lease_after_initialization(std::move(display_lease));
-
-    failure = amf::lifecycle::initialization_failure_e::none;
-    return std::make_unique<amf_encode_session_t>(std::move(encode_device));
-  }
-
-#ifdef __APPLE__
   std::unique_ptr<vt_encode_session_t> make_vt_encode_session(const config_t &client_config, std::unique_ptr<platf::vt_encode_device_t> encode_device) {
     if (!encode_device->init_encoder(client_config, encode_device->colorspace)) {
       return nullptr;
     }
     return std::make_unique<vt_encode_session_t>(std::move(encode_device));
   }
-#endif
 
   std::unique_ptr<encode_session_t> make_encode_session(
     platf::display_t *disp,
@@ -5059,38 +2369,13 @@ namespace video {
     int width,
     int height,
     std::unique_ptr<platf::encode_device_t> encode_device,
-    std::chrono::steady_clock::time_point initialization_deadline = std::chrono::steady_clock::time_point::max(),
-    initialization_cancel_t cancelled = {},
-    bool *operation_cancelled_out = nullptr,
-    bool *gate_contended_out = nullptr,
-    amf::lifecycle::initialization_failure_e *failure_out = nullptr,
     std::optional<encoder_t::codec_flags_t> probe_flags = std::nullopt) {
-    if (!cancelled) cancelled = []() { return false; };
-    if (operation_cancelled_out) *operation_cancelled_out = false;
-    if (gate_contended_out) *gate_contended_out = false;
-    bool operation_cancelled = false;
-    bool gate_contended = false;
     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {
       auto avcodec_encode_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(encode_device));
       return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device), probe_flags);
-    } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
-      auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
-      return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
-    } else if (dynamic_cast<platf::amf_encode_device_t *>(encode_device.get())) {
-      auto amf_encode_device = boost::dynamic_pointer_cast<platf::amf_encode_device_t>(std::move(encode_device));
-      amf::lifecycle::initialization_failure_e failure;
-      auto session = make_amf_encode_session(
-        config, std::move(amf_encode_device), initialization_deadline, cancelled,
-        operation_cancelled, gate_contended, failure);
-      if (failure_out) *failure_out = failure;
-      if (operation_cancelled_out) *operation_cancelled_out = operation_cancelled;
-      if (gate_contended_out) *gate_contended_out = gate_contended;
-      return session;
-#ifdef __APPLE__
     } else if (dynamic_cast<platf::vt_encode_device_t *>(encode_device.get())) {
       auto vt_encode_device = boost::dynamic_pointer_cast<platf::vt_encode_device_t>(std::move(encode_device));
       return make_vt_encode_session(config, std::move(vt_encode_device));
-#endif
     }
 
     return nullptr;
@@ -5099,310 +2384,15 @@ namespace video {
   std::unique_ptr<platf::encode_device_t> make_encode_device(
     platf::display_t &disp,
     const encoder_t &encoder,
-    const config_t &config,
-    bool deferred_avcodec);
-
-  void abandon_quarantined_session(
-    std::unique_ptr<encode_session_t> &session,
-    std::shared_ptr<platf::display_t> display_lease = {}) {
-    // The AMD runtime is already known to have an abandoned vendor call. Running
-    // another destructor can overlap it and hang/crash. Intentionally retain the
-    // resources until process termination without registering a static destructor.
-    (void) session.release();
-    // The leaked encoder/device is detached from capture. Releasing this external
-    // lease is required so display reinitialization can reach use_count()==1.
-    display_lease.reset();
-  }
-
-  // Fence contention is not a wedged runtime, so the session waiting on it is
-  // still healthy and still destroyable. Abandoning it would strand an AMF
-  // hardware encode session (a finite VCN resource), its ID3D11Device, its
-  // input-surface ring and its parked output-pump thread for the life of the
-  // process -- and because no quarantine is set, the host keeps streaming and
-  // repeats the leak on every later contended teardown until the GPU runs out of
-  // concurrent encode sessions.
-  //
-  // Hand ownership to a detached supervisor instead. The display lease is
-  // dropped immediately, exactly as an abandon would, so capture reinitialization
-  // still converges on use_count()==1 at the same moment it does today; only the
-  // destruction is deferred. The supervisor takes the runtime fence before
-  // touching the vendor runtime, and additionally holds
-  // encode_session_teardown_mutex so the late destructor cannot race the capture
-  // side's shared-surface release.
-  template<typename Owned>
-  void defer_contended_amf_teardown(
-    Owned owned,
-    std::shared_ptr<platf::display_t> display_lease,
-    std::string_view reason) {
-    if (!owned) {
-      return;
-    }
-
-    display_lease.reset();
-
-    BOOST_LOG(warning) << "AMF: " << reason
-                       << " teardown could not acquire the AMD runtime fence before its deadline; "
-                          "deferring destruction instead of abandoning a healthy session"sv;
-
-    // std::thread's constructor moves the callable into its shared state before
-    // it can throw, so the owned pointer has to survive independently of the
-    // lambda for the launch-failure path to be able to fall back.
-    struct deferred_teardown_t {
-      Owned owned;
-      std::string reason;
-    };
-
-    auto deferred = std::make_shared<deferred_teardown_t>(
-      deferred_teardown_t {std::move(owned), std::string {reason}}
-    );
-
-    try {
-      std::thread supervisor {[deferred]() mutable {
-        // Nothing watchdogs this thread, so it can outwait a peer initialization
-        // that the caller's five-second budget could not.
-        const auto gate_deadline = std::chrono::steady_clock::now() + 30s;
-        if (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline) !=
-            amf::lifecycle::teardown_admission_e::granted) {
-          BOOST_LOG(error) << "AMF: deferred " << deferred->reason
-                           << " teardown never acquired the runtime fence; abandoning the session"sv;
-          (void) deferred->owned.release();
-          return;
-        }
-
-        const bool completed = amf::lifecycle::run_with_timeout(
-          [deferred]() mutable {
-            std::lock_guard lg {encode_session_teardown_mutex};
-            deferred->owned.reset();
-          },
-          5s);
-        native_amf_lifecycle_gate.finish_teardown(completed);
-        if (completed) {
-          BOOST_LOG(info) << "AMF: deferred " << deferred->reason << " teardown completed"sv;
-        } else {
-          BOOST_LOG(error) << "AMF: deferred " << deferred->reason
-                           << " teardown exceeded 5 seconds; quarantining AMD encoding until host restart"sv;
-        }
-      }};
-      supervisor.detach();
-    } catch (...) {
-      BOOST_LOG(error) << "AMF: could not start the deferred " << reason
-                       << " teardown supervisor; abandoning the session"sv;
-      (void) deferred->owned.release();
-    }
-  }
-
-#ifdef _WIN32
-  struct legacy_amf_session_bundle_t {
-    std::unique_ptr<encode_session_t> session;
-    bool hdr_metadata_valid = false;
-    SS_HDR_METADATA hdr_metadata {};
-  };
-
-  bool destroy_legacy_amf_session_bounded(std::unique_ptr<encode_session_t> &session, std::string_view reason);
-
-  std::optional<legacy_amf_session_bundle_t> make_legacy_amf_session_bounded(
-    std::shared_ptr<platf::display_t> disp,
-    const config_t &config,
-    int width,
-    int height,
-    std::chrono::steady_clock::time_point deadline,
-    const initialization_cancel_t &cancelled,
-    bool &operation_cancelled,
-    bool &gate_contended,
-    std::optional<sunshine_colorspace_t> required_colorspace = std::nullopt,
-    const SS_HDR_METADATA *required_hdr_metadata = nullptr,
-    std::optional<encoder_t::codec_flags_t> probe_flags = std::nullopt) {
-    operation_cancelled = false;
-    gate_contended = false;
-    if (!disp || native_amf_lifecycle_gate.is_quarantined()) {
-      return std::nullopt;
-    }
-
-    const auto gate_deadline = std::min(deadline, std::chrono::steady_clock::now() + 1s);
-    if (!acquire_amf_initialization_fence_until(gate_deadline, cancelled)) {
-      operation_cancelled = cancelled();
-      gate_contended = !operation_cancelled && !native_amf_lifecycle_gate.is_quarantined();
-      BOOST_LOG(error) << "AMF: FFmpeg initialization could not acquire the AMD runtime fence before the session deadline"sv;
-      return std::nullopt;
-    }
-    if (cancelled()) {
-      operation_cancelled = true;
-      native_amf_lifecycle_gate.cancel_initialization();
-      return std::nullopt;
-    }
-    if (deadline - std::chrono::steady_clock::now() < 1s) {
-      gate_contended = true;
-      native_amf_lifecycle_gate.cancel_initialization();
-      BOOST_LOG(warning) << "AMF: FFmpeg initialization skipped because gate contention left less than one second of vendor budget"sv;
-      return std::nullopt;
-    }
-
-    auto base_device = make_encode_device(*disp, amdvce_ffmpeg, config, true);
-    auto prepared_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(base_device));
-    if (!prepared_device) {
-      native_amf_lifecycle_gate.cancel_initialization();
-      return std::nullopt;
-    }
-
-    if (required_colorspace) prepared_device->colorspace = *required_colorspace;
-    if (required_hdr_metadata) {
-      prepared_device->hdr_metadata = *required_hdr_metadata;
-      prepared_device->hdr_metadata_valid = true;
-    }
-    legacy_amf_session_bundle_t prepared_bundle;
-    prepared_bundle.hdr_metadata_valid = prepared_device->hdr_metadata_valid;
-    prepared_bundle.hdr_metadata = prepared_device->hdr_metadata;
-    auto display_lease = prepared_device->release_display_lease_for_initialization();
-    auto handoff = std::make_shared<amf::lifecycle::worker_handoff_t<legacy_amf_session_bundle_t>>();
-    std::thread initialization_thread;
-    try {
-      initialization_thread = std::thread {
-        [config, width, height, prepared_device = std::move(prepared_device), prepared_bundle = std::move(prepared_bundle), handoff, probe_flags]() mutable {
-          bool gate_finished = false;
-          auto gate_cleanup = util::fail_guard([&gate_finished]() {
-            if (!gate_finished) {
-              native_amf_lifecycle_gate.cancel_initialization();
-            }
-          });
-          try {
-            if (prepared_device->is_codec_supported(amdvce_ffmpeg.codec_from_config(config).name, config)) {
-              prepared_bundle.session = make_encode_session(
-                nullptr, amdvce_ffmpeg, config, width, height, std::move(prepared_device),
-                std::chrono::steady_clock::time_point::max(), {}, nullptr, nullptr, nullptr, probe_flags);
-            }
-            const bool initialized = static_cast<bool>(prepared_bundle.session);
-            const bool accepted = handoff->publish(std::move(prepared_bundle));
-            gate_finished = initialized && accepted;
-          } catch (const std::exception &err) {
-            BOOST_LOG(error) << "AMF: FFmpeg initialization exception: " << err.what();
-            handoff->publish(legacy_amf_session_bundle_t {});
-          } catch (...) {
-            BOOST_LOG(error) << "AMF: FFmpeg initialization failed with an unknown exception"sv;
-            handoff->publish(legacy_amf_session_bundle_t {});
-          }
-        }
-      };
-    } catch (const std::system_error &err) {
-      native_amf_lifecycle_gate.cancel_initialization();
-      BOOST_LOG(error) << "AMF: could not start FFmpeg initialization worker: " << err.what();
-      return std::nullopt;
-    }
-
-    bool handoff_cancelled = false;
-    auto accepted = handoff->accept_until(deadline, cancelled, &handoff_cancelled);
-    if (!accepted) {
-      operation_cancelled = handoff_cancelled;
-      if (!handoff_cancelled) {
-        native_amf_lifecycle_gate.quarantine_initialization();
-        BOOST_LOG(error) << "AMF: complete D3D/FFmpeg initialization exceeded the vendor deadline; worker will reap ownership"sv;
-      } else {
-        BOOST_LOG(info) << "AMF: FFmpeg initialization cancelled; worker will reap ownership without quarantining AMD"sv;
-      }
-      initialization_thread.detach();
-      return std::nullopt;
-    }
-
-    initialization_thread.join();
-    auto bundle = std::move(*accepted);
-    if (!bundle.session) return std::nullopt;
-    if (!native_amf_lifecycle_gate.finish_initialization()) {
-      // The caller owns the accepted value, but publication was fenced. Avoid
-      // entering a quarantined runtime from this thread.
-      bundle.session.release();
-      return std::nullopt;
-    }
-    if (auto *legacy_session = dynamic_cast<avcodec_encode_session_t *>(bundle.session.get())) {
-      legacy_session->restore_display_lease_after_initialization(std::move(display_lease));
-    }
-    if (cancelled()) {
-      operation_cancelled = true;
-      destroy_legacy_amf_session_bounded(bundle.session, "cancelled encoder initialization"sv);
-      return std::nullopt;
-    }
-    return bundle;
-  }
-
-  bool destroy_legacy_amf_session_bounded(std::unique_ptr<encode_session_t> &session, std::string_view reason) {
-    if (!session) return true;
-    auto display_lease = static_cast<avcodec_encode_session_t *>(session.get())->release_display_lease_for_driver_work();
-    const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-    switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-      case amf::lifecycle::teardown_admission_e::granted:
-        break;
-      case amf::lifecycle::teardown_admission_e::quarantined:
-        BOOST_LOG(error) << "AMF: abandoning the FFmpeg " << reason
-                         << " session because the AMD runtime is quarantined"sv;
-        abandon_quarantined_session(session, std::move(display_lease));
-        return false;
-      case amf::lifecycle::teardown_admission_e::contended:
-        defer_contended_amf_teardown(std::move(session), std::move(display_lease), reason);
-        return false;
-    }
-    // Fresh destruction budget once the fence is held — gate contention is
-    // not driver teardown time.
-    const bool completed = amf::lifecycle::run_with_timeout(
-      [session = std::move(session), display_lease = std::move(display_lease)]() mutable {
-        std::lock_guard lock {encode_session_teardown_mutex};
-        session.reset();
-        (void) display_lease;
-      },
-      5s);
-    native_amf_lifecycle_gate.finish_teardown(completed);
-    if (!completed) {
-      BOOST_LOG(error) << "AMF: FFmpeg " << reason << " teardown exceeded 5 seconds; quarantining AMD encoding"sv;
-    }
-    return completed;
-  }
-#endif
+    const config_t &config);
 
   bool destroy_encode_session_bounded(std::unique_ptr<encode_session_t> &session, std::string_view reason) {
     if (!session) {
       return true;
     }
 
-    const bool native_amf_session = dynamic_cast<amf_encode_session_t *>(session.get()) != nullptr;
-    std::shared_ptr<platf::display_t> display_lease;
-    if (native_amf_session) {
-      // Moving the shared_ptr itself cannot enter the D3D driver. Keep the old
-      // display alive inside the watchdog worker for every potentially blocking
-      // ClearState/COM/AMF destruction step. If it wedges, both the device and
-      // display lease remain quarantined together; releasing the display first
-      // would violate the shared-resource lifetime ordering.
-      display_lease = static_cast<amf_encode_session_t *>(session.get())->release_display_lease_for_driver_work();
-    }
     auto owned_session = std::move(session);
-    if (native_amf_session) {
-      // Gate contention is not driver teardown time. A healthy initialization is
-      // allowed its own watchdog interval, so acquire the fence before starting
-      // the independent five-second destruction deadline.
-      const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-      switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-        case amf::lifecycle::teardown_admission_e::granted:
-          break;
-        case amf::lifecycle::teardown_admission_e::quarantined:
-          BOOST_LOG(error) << "AMF: abandoning the native " << reason
-                           << " session because the AMD runtime is quarantined"sv;
-          abandon_quarantined_session(owned_session, std::move(display_lease));
-          return false;
-        case amf::lifecycle::teardown_admission_e::contended:
-          defer_contended_amf_teardown(std::move(owned_session), std::move(display_lease), reason);
-          return false;
-      }
-      // Fresh destruction budget once the fence is held — gate contention is
-      // not driver teardown time.
-      const bool completed = amf::lifecycle::run_with_timeout(
-        [owned_session = std::move(owned_session), display_lease = std::move(display_lease)]() mutable {
-          owned_session.reset();
-          (void) display_lease;
-        },
-        5s);
-      native_amf_lifecycle_gate.finish_teardown(completed);
-      if (!completed) {
-        BOOST_LOG(error) << "Encoder " << reason << " teardown exceeded 5 seconds; abandoning that session"sv;
-      }
-      return completed;
-    }
-    const bool completed = amf::lifecycle::run_with_timeout(
+    const bool completed = run_with_timeout(
       [owned_session = std::move(owned_session)]() mutable {
         std::lock_guard lock {encode_session_teardown_mutex};
         owned_session.reset();
@@ -5416,9 +2406,6 @@ namespace video {
 
   enum class encode_run_result_e {
     completed,
-    native_nvenc_identity_failed,
-    native_amf_failed,
-    temporarily_busy,
     initialization_failed,
   };
 
@@ -5434,7 +2421,6 @@ namespace video {
     const encoder_t &encoder,
     hdr_info_t pending_hdr_info,
     void *channel_data,
-    std::chrono::steady_clock::time_point initialization_deadline,
     initialization_cancel_t initialization_cancelled,
     std::optional<hdr_info_raw_t> &last_hdr_info,
     rtx_hdr_metadata_refresh_state_t &rtx_hdr_metadata_refresh
@@ -5444,50 +2430,14 @@ namespace video {
       config.encodingFramerate,
       config.framerate
     );
-    bool initialization_was_cancelled = false;
-    bool initialization_gate_contended = false;
     auto session = prepared_session ?
                      std::move(prepared_session) :
                      make_encode_session(
                        disp.get(), encoder, config, disp->width, disp->height,
-                       std::move(encode_device), initialization_deadline, initialization_cancelled,
-                       &initialization_was_cancelled, &initialization_gate_contended);
-#if defined(__linux__)
-    BOOST_LOG(info) << "Linux encoder dimensions: encoder=" << encoder.name
-                    << " capture=" << disp->width << 'x' << disp->height
-                    << " encoder_context=" << config.width << 'x' << config.height
-                    << " stream_fps=" << config.framerate
-                    << " requested_encoding_framerate_milli_fps=" << config.encodingFramerate
-                    << " effective_encoding_framerate_milli_fps=" << effective_encoding_framerate_milli_fps
-                    << " result=" << (session ? "ready" : initialization_gate_contended ? "temporarily_busy" :
-                                                                                          "failed")
-                    << '.';
-#endif
-#ifdef _WIN32
-    if (initialization_was_cancelled) return encode_run_result_e::completed;
-    if (!session && &encoder == &amdvce_experimental) {
-      BOOST_LOG(error) << "AMF: native session initialization failed; refusing silent amdvce_ffmpeg fallback"sv;
-    }
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    if (!session && &encoder == &nvenc) {
-      BOOST_LOG(error) << "NvEnc: native session initialization failed; refusing silent FFmpeg NVENC fallback"sv;
-    }
-#endif
+                       std::move(encode_device));
     if (!session) {
-      if (initialization_gate_contended) return encode_run_result_e::temporarily_busy;
       return encode_run_result_e::initialization_failed;
     }
-    // One RTTI lookup for the whole session — the pointer stays valid until the
-    // fail_guard teardown moves the session out after the encode loop exits.
-    auto *const native_session = dynamic_cast<amf_encode_session_t *>(session.get());
-    const bool native_amf_session = native_session != nullptr;
-#ifdef _WIN32
-    const bool legacy_amf_session = session_encoder == &amdvce_ffmpeg;
-#else
-    bool legacy_amf_session = false;  // no AMF here; not const, so the teardown thread captures it as on Windows
-#endif
-    bool native_amf_runtime_failed = false;
     const auto session_encoder_flags = session_encoder->flags;
 
     auto shutdown_event = mail->event<bool>(mail::shutdown);
@@ -5495,96 +2445,28 @@ namespace video {
 
     bool force_sync_teardown = false;
 
-    // As a workaround for NVENC hangs and to generally speed up encoder reinit,
-    // we will complete the encoder teardown in a separate thread if supported.
-    // This will move expensive processing off the encoder thread to allow us
-    // to restart encoding as soon as possible. For cases where the NVENC driver
-    // hang occurs, this thread may probably never exit, but it will allow
-    // streaming to continue without requiring a full restart of Sunshine.
-    auto fail_guard = util::fail_guard([session_encoder_flags, legacy_amf_session, &session, &force_sync_teardown, &reinit_event, shutdown_event] {
+    // To speed up encoder reinit, we will complete the encoder teardown in a
+    // separate thread if supported. This will move expensive processing off the
+    // encoder thread to allow us to restart encoding as soon as possible. If a
+    // driver hang occurs, this thread may never exit, but it will allow streaming
+    // to continue without requiring a full restart of Sunshine.
+    auto fail_guard = util::fail_guard([session_encoder_flags, &session, &force_sync_teardown, &reinit_event, shutdown_event] {
       if (session_encoder_flags & OWNER_THREAD_TEARDOWN) {
-        // Linux GL conversion devices keep EGL current on this encoding
-        // thread. A watchdog worker cannot unregister their CUDA resources or
-        // delete their GL objects, even if we wait for that worker to finish.
+        // Conversion devices that keep a graphics context current on this
+        // encoding thread must also be destroyed here.
         std::lock_guard lock {encode_session_teardown_mutex};
         session.reset();
         return;
       }
       const bool shutdown_teardown = shutdown_event && shutdown_event->peek();
-      // A display reinit (resolution/HDR/colorspace change, e.g. alt-tabbing a game on a
-      // virtual display) frees the shared capture surfaces this encoder's device has open.
-      // Tearing the encoder down on a detached thread during that window abandons a hung
-      // NVENC session that races the surface free and the GPU's deferred eviction, which can
-      // bugcheck the kernel video memory manager (VIDEO_MEMORY_MANAGEMENT_INTERNAL 0x10e),
-      // especially with a second client connected. Force an ordered synchronous teardown
-      // whenever a reinit is in progress so this encoder releases its surfaces before the
-      // capture side frees them.
+      // A display reinit (resolution/HDR/colorspace change) frees the capture surfaces this
+      // encoder's device has open. Force an ordered synchronous teardown whenever a reinit
+      // is in progress so this encoder releases its surfaces before the capture side frees them.
       const bool sync_teardown = force_sync_teardown || shutdown_teardown || reinit_event.peek();
       if ((session_encoder_flags & ASYNC_TEARDOWN) && !sync_teardown) {
-        const bool native_amf_session = dynamic_cast<amf_encode_session_t *>(session.get()) != nullptr;
-        auto display_lease = native_amf_session ?
-                               static_cast<amf_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                             legacy_amf_session ?
-                               static_cast<avcodec_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                               nullptr;
-        std::thread encoder_teardown_thread {[session = std::move(session), native_amf_session, legacy_amf_session, display_lease = std::move(display_lease)]() mutable {
+        std::thread encoder_teardown_thread {[session = std::move(session)]() mutable {
           BOOST_LOG(info) << "Starting async encoder teardown";
-          if (native_amf_session) {
-            // Supervise the vendor destructor from this already-asynchronous path.
-            // On timeout, the inner worker retains ownership while future sessions
-            // refuse to re-enter either AMF backend instead of accumulating more
-            // calls into the same wedged AMD runtime.
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the native session in async teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(display_lease), "async native AMF"sv);
-                return;
-            }
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = amf::lifecycle::run_with_timeout(
-              [session = std::move(session), display_lease = std::move(display_lease)]() mutable {
-                session.reset();
-                (void) display_lease;
-              },
-              5s);
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (!completed) {
-              BOOST_LOG(error) << "AMF: async teardown exceeded 5 seconds; quarantining native AMF until host restart"sv;
-            }
-          } else if (legacy_amf_session) {
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the FFmpeg session in async teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(display_lease), "async FFmpeg AMF"sv);
-                return;
-            }
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = amf::lifecycle::run_with_timeout(
-              [session = std::move(session), display_lease = std::move(display_lease)]() mutable {
-                std::lock_guard lg {encode_session_teardown_mutex};
-                session.reset();
-                (void) display_lease;
-              },
-              5s);
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (!completed) {
-              BOOST_LOG(error) << "AMF: FFmpeg async teardown exceeded 5 seconds; quarantining AMD encoding until host restart"sv;
-            }
-          } else {
+          {
             std::lock_guard lg {encode_session_teardown_mutex};
             session.reset();
           }
@@ -5599,59 +2481,18 @@ namespace video {
 
         // Destroy the session here, under the teardown mutex, rather than letting it die at
         // scope exit. During a capture reinit both video threads reach this point at the same
-        // moment; unserialized concurrent NVENC/D3D11 device destruction crashes the NVIDIA UMD
-        // (access violation in nvwgf2umx during cross-device shared-resource dependency cleanup).
-        const bool native_amf_session = dynamic_cast<amf_encode_session_t *>(session.get()) != nullptr;
-        if (native_amf_session) {
-          destroy_encode_session_bounded(session, "native AMF"sv);
-        } else if (dynamic_cast<avcodec_encode_session_t *>(session.get())) {
+        // moment; serialize device destruction between them.
+        if (dynamic_cast<avcodec_encode_session_t *>(session.get())) {
           // A wedged driver can block avcodec session destruction indefinitely.
           // During shutdown that blocks videoThread.join();
           // during reinit it prevents capture recovery. Run destruction on a helper
           // thread and abandon it if it overruns. An abandoned
           // session leaks, but the stream host survives.
-          // NVENC keeps the fully synchronous teardown: its driver waits are already bounded
-          // (nvenc_base) and its teardown-vs-surface-free ordering is load-bearing
-          // (VIDEO_MEMORY_MANAGEMENT_INTERNAL 0x10e bugcheck).
           std::promise<void> done;
           auto done_future = done.get_future();
-          auto legacy_display_lease = legacy_amf_session ?
-                                        static_cast<avcodec_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                                        nullptr;
-          if (legacy_amf_session) {
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the FFmpeg session in sync teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(legacy_display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(legacy_display_lease), "sync FFmpeg AMF"sv);
-                return;
-            }
-            std::thread teardown_thread {[session = std::move(session), done = std::move(done), display_lease = std::move(legacy_display_lease)]() mutable {
-              std::lock_guard lg {encode_session_teardown_mutex};
-              session.reset();
-              (void) display_lease;
-              done.set_value();
-            }};
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = done_future.wait_for(5s) == std::future_status::ready;
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (completed) teardown_thread.join();
-            else {
-              BOOST_LOG(error) << "Encoder teardown did not finish within its 5 second destruction budget; abandoning the session"sv;
-              teardown_thread.detach();
-            }
-            return;
-          }
-          std::thread teardown_thread {[session = std::move(session), done = std::move(done), display_lease = std::move(legacy_display_lease)]() mutable {
+          std::thread teardown_thread {[session = std::move(session), done = std::move(done)]() mutable {
             std::lock_guard lg {encode_session_teardown_mutex};
             session.reset();
-            (void) display_lease;
             done.set_value();
           }};
           const bool completed = done_future.wait_for(5s) == std::future_status::ready;
@@ -5667,11 +2508,6 @@ namespace video {
         }
       }
     });
-
-    auto native_amf_failure = [&]() {
-      force_sync_teardown = native_amf_session;
-      return native_amf_session ? encode_run_result_e::native_amf_failed : encode_run_result_e::completed;
-    };
 
     if (config.encodingFramerate <= 0) {
       const int fallback_fps = effective_encoding_framerate_milli_fps;
@@ -5700,7 +2536,7 @@ namespace video {
       // in a separate scope.
       auto dummy_img = disp->alloc_img();
       if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
-        return native_amf_failure();
+        return encode_run_result_e::completed;
       }
     }
 
@@ -5714,65 +2550,18 @@ namespace video {
     if (config.input_only) {
       BOOST_LOG(info) << "Input only session, video will not be captured."sv;
 
-      // Native AMF is asynchronous and may initially reject the dummy surface
-      // with backpressure. Resubmit the same logical frame until it is accepted,
-      // then keep draining until that accepted input actually emits.
       const auto now = std::chrono::steady_clock::now();
       const auto dummy_frame_index = static_cast<uint64_t>(frame_nr++);
       if (encode(dummy_frame_index, *session, packets, channel_data, now, now, now)) {
         BOOST_LOG(error) << "Could not encode dummy video packet"sv;
-        return native_amf_failure();
+        return encode_run_result_e::completed;
       }
-#ifdef __APPLE__
       // VideoToolbox emits asynchronously, so a frame's packet only comes out of a later call.
-      // Input-only sessions have no later frame, so drain the encoder for it, as AMF does below.
+      // Input-only sessions have no later frame, so drain the encoder for it.
       if (auto *avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
           avcodec_session && encode_avcodec(dummy_frame_index, *avcodec_session, packets, channel_data, now, now, now, true)) {
         BOOST_LOG(error) << "Could not drain the input-only dummy packet"sv;
-        return native_amf_failure();
-      }
-#endif
-
-      if (auto *amf_session = dynamic_cast<amf_encode_session_t *>(session.get())) {
-        const auto acceptance_deadline = std::chrono::steady_clock::now() + 2s;
-        bool dummy_accepted = amf_session->was_last_input_accepted();
-        while (!dummy_accepted && std::chrono::steady_clock::now() < acceptance_deadline) {
-          auto delayed = amf_session->drain_frames(10ms);
-          if (delayed.fatal || std::any_of(delayed.frames.begin(), delayed.frames.end(), [](const auto &frame) { return frame.fatal; })) {
-            BOOST_LOG(error) << "AMF failed while accepting the input-only dummy packet"sv;
-            return native_amf_failure();
-          }
-          deliver_amf_frames(dummy_frame_index, *amf_session, delayed.frames, packets, channel_data);
-          if (encode(dummy_frame_index, *session, packets, channel_data, now, now, now)) {
-            BOOST_LOG(error) << "Could not resubmit the AMF input-only dummy packet"sv;
-            return native_amf_failure();
-          }
-          dummy_accepted = amf_session->was_last_input_accepted();
-        }
-        if (!dummy_accepted) {
-          BOOST_LOG(error) << "AMF did not accept the input-only dummy packet within 2 seconds"sv;
-          return native_amf_failure();
-        }
-
-        // A PA encoder deliberately holds its final lookahead frame until AMF Drain
-        // marks end-of-input. Input-only sessions have no future live frame to do it.
-        if (!amf_session->begin_drain()) {
-          BOOST_LOG(error) << "Could not begin draining the AMF input-only session"sv;
-          return native_amf_failure();
-        }
-        const auto drain_deadline = std::chrono::steady_clock::now() + 2s;
-        while (!amf_session->has_emitted_frame(dummy_frame_index) && std::chrono::steady_clock::now() < drain_deadline) {
-          auto delayed = amf_session->drain_frames(50ms);
-          if (delayed.fatal || std::any_of(delayed.frames.begin(), delayed.frames.end(), [](const auto &frame) { return frame.fatal; })) {
-            BOOST_LOG(error) << "AMF failed while draining the input-only dummy packet"sv;
-            return native_amf_failure();
-          }
-          deliver_amf_frames(dummy_frame_index, *amf_session, delayed.frames, packets, channel_data);
-        }
-        if (!amf_session->has_emitted_frame(dummy_frame_index)) {
-          BOOST_LOG(error) << "AMF did not emit the input-only dummy packet within 2 seconds"sv;
-          return native_amf_failure();
-        }
+        return encode_run_result_e::completed;
       }
 
       while (true) {
@@ -5787,17 +2576,6 @@ namespace video {
     std::optional<std::chrono::steady_clock::time_point> encode_frame_timestamp;
     encode_bootstrap_state_t bootstrap_state {.allow_placeholder_before_first_real = frame_nr <= 1};
 
-    auto deliver_ready_amf_output = [&]() {
-      if (!amf::lifecycle::deliver_ready_output(native_session, [&](auto &frames) {
-            deliver_amf_frames(frame_nr, *native_session, frames, packets, channel_data);
-          })) {
-        BOOST_LOG(error) << "AMF failed while delivering ready output"sv;
-        native_amf_runtime_failed = true;
-        return false;
-      }
-      return true;
-    };
-
     // Per-session encode-loop accounting. When several clients share one capture target, a
     // single client can freeze while the others stream fine, and nothing else in the log
     // distinguishes a session that is encoding live frames from one that is starved or gated.
@@ -5810,7 +2588,6 @@ namespace video {
       uint64_t converted = 0;
       uint64_t repeated_inputs = 0;
       uint64_t encoded = 0;
-      uint64_t dropped_submissions = 0;
       std::chrono::steady_clock::time_point last_log = std::chrono::steady_clock::now();
     } loop_stats;
 
@@ -5828,7 +2605,6 @@ namespace video {
                          << " converted=" << loop_stats.converted
                          << " repeated_inputs=" << loop_stats.repeated_inputs
                          << " encoded=" << loop_stats.encoded
-                         << " dropped_submissions=" << loop_stats.dropped_submissions
                          << " frame_nr=" << frame_nr;
         loop_stats = {};
         loop_stats.last_log = now;
@@ -5848,8 +2624,8 @@ namespace video {
       }
 
       // Apply any runtime bitrate change, coalescing rapid ABR updates to the latest value so a
-      // burst of requests causes at most one reconfigure/rebuild. NVENC reconfigures the live
-      // encoder seamlessly; encoders that cannot (avcodec-based) report failure and we rebuild this
+      // burst of requests causes at most one reconfigure/rebuild. Encoders that can reconfigure the
+      // live encoder do so seamlessly; encoders that cannot (avcodec-based) report failure and we rebuild this
       // session by breaking out, so capture_async re-enters with config (held by reference) anew.
       std::optional<int> latest_bitrate;
       while (bitrate_events->peek()) {
@@ -5892,81 +2668,17 @@ namespace video {
       std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
       bool placeholder_input = bootstrap_state.current_input_placeholder;
 
-      // Also service ready output on zero-wait bootstrap and requested-IDR
-      // iterations, which can bypass the normal capture wait entirely.
-      if (!deliver_ready_amf_output()) {
-        break;
-      }
-
       // Encode at a minimum FPS to avoid image quality issues with static content
       if (!requested_idr_frame || images->peek()) {
         auto image_wait_budget = max_frametime;
         if (bootstrap_state.should_encode_placeholder()) {
-          // Prime a lookahead encoder immediately; waiting for minimum FPS between
-          // bootstrap placeholders needlessly delays the first packet.
+          // Waiting for minimum FPS between bootstrap placeholders needlessly
+          // delays the first packet.
           image_wait_budget = decltype(max_frametime)::zero();
-        }
-
-        const auto image_wait_started = std::chrono::steady_clock::now();
-        if (auto *amf_session = native_session;
-            amf_session && image_wait_budget > decltype(max_frametime)::zero()) {
-          // Wait for either the next capture or output that became due with the
-          // previous native submission. This preserves high-refresh pipelining
-          // when another image arrives, while delivering the final moving frame
-          // promptly when WGC transitions to a sparse/static cadence.
-          const auto wait_started = std::chrono::steady_clock::now();
-          const auto delivery_grace = std::min(
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(image_wait_budget),
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(32ms));
-          const auto delivery_deadline = wait_started + delivery_grace;
-          bool delayed_output_failed = false;
-          while (!images->peek() && amf_session->has_output_due() &&
-                 std::chrono::steady_clock::now() < delivery_deadline) {
-            auto delayed = amf_session->drain_frames(1ms);
-            if (delayed.fatal || std::any_of(delayed.frames.begin(), delayed.frames.end(), [](const auto &frame) { return frame.fatal; })) {
-              BOOST_LOG(error) << "AMF failed while delivering sparse-capture output"sv;
-              delayed_output_failed = true;
-              break;
-            }
-            deliver_amf_frames(frame_nr, *amf_session, delayed.frames, packets, channel_data);
-          }
-          if (delayed_output_failed) {
-            native_amf_runtime_failed = true;
-            break;
-          }
-
-          const auto waited = std::chrono::steady_clock::now() - wait_started;
-          image_wait_budget = waited < image_wait_budget ?
-                                image_wait_budget - waited :
-                                decltype(max_frametime)::zero();
-        }
-
-        if (auto *amf_session = native_session;
-            amf_session && amf_session->has_retained_preanalysis_tail()) {
-          // Check after sparse draining as well as before the final image wait:
-          // QueryOutput may have completed during the drain and exposed PA's
-          // retained tail. The one-shot session gate prevents the duplicate used
-          // here from arming an endless negotiated-FPS duplicate train.
-          const auto tail_flush_budget = std::chrono::duration_cast<decltype(image_wait_budget)>(
-            encode_frame_threshold + 1ms);
-          const auto tail_started = amf_session->input_accepted_at().value_or(image_wait_started);
-          const auto elapsed = std::chrono::duration_cast<decltype(image_wait_budget)>(
-            std::chrono::steady_clock::now() - tail_started);
-          const auto remaining_tail_budget = elapsed < tail_flush_budget ?
-                                               tail_flush_budget - elapsed :
-                                               decltype(image_wait_budget)::zero();
-          image_wait_budget = std::min(image_wait_budget, remaining_tail_budget);
         }
 
         auto img = images->pop(image_wait_budget);
         raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-        // Completion can race the pre-wait drain, including when capture and
-        // output become ready together. Send the older packet before acquiring
-        // the next image's GPU mutex or reserving/converting its input surface.
-        // This is zero-wait and leaves the captured image and frame index intact.
-        if (!deliver_ready_amf_output()) {
-          break;
-        }
         if (img) {
           placeholder_input = is_placeholder_capture_image(*img);
           if (placeholder_input) {
@@ -5984,7 +2696,6 @@ namespace video {
           }
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
-            native_amf_runtime_failed = native_amf_session;
             break;
           }
 
@@ -6000,18 +2711,6 @@ namespace video {
             continue;
           }
           ++loop_stats.converted;
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-          if (refresh_rtx_hdr_metadata_if_needed(
-                config,
-                session.get(),
-                hdr_event,
-                last_hdr_info,
-                rtx_hdr_metadata_refresh
-              )) {
-            session->request_idr_frame();
-          }
-#endif
 
           bootstrap_state.current_input_placeholder = placeholder_input;
 
@@ -6057,26 +2756,12 @@ namespace video {
 
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
-        native_amf_runtime_failed = native_amf_session;
         break;
       }
       ++loop_stats.encoded;
 
-      // A dropped submission leaves a hole in the wire frameIndex sequence, which
-      // the client reads as loss. Reusing the index instead is NOT safe: several
-      // recoverable conditions (a minimum-FPS duplicate finding no free surface,
-      // exhausted submit backpressure) report "not accepted" indefinitely, and
-      // withholding the increment turns those into a permanently frozen stream.
-      // Count the drops so the condition stays observable.
-      if (native_session && !native_session->was_last_input_accepted()) {
-        ++loop_stats.dropped_submissions;
-      }
-
       if (placeholder_input) {
-        // PA can accept the first placeholder while intentionally emitting
-        // nothing until its lookahead is primed. Keep submitting placeholders
-        // until a packet actually exists; accepted input is not packet delivery.
-        bootstrap_state.placeholder_encoded = !native_session || native_session->has_emitted_any_frame();
+        bootstrap_state.placeholder_encoded = true;
       }
 
       session->request_normal_frame();
@@ -6085,19 +2770,7 @@ namespace video {
       // This is useful for KVM switch scenarios where mouse may disappear during streaming
       platf::enable_mouse_keys();
     }
-    if (auto *native_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
-        native_session && native_session->has_output_identity_failure()) {
-      // Signal stream termination before driver teardown can block this thread.
-      shutdown_event->raise(true);
-      force_sync_teardown = true;
-      return encode_run_result_e::native_nvenc_identity_failed;
-    }
-    if (native_amf_runtime_failed) {
-      force_sync_teardown = true;
-    }
-    return native_amf_runtime_failed ?
-             encode_run_result_e::native_amf_failed :
-             encode_run_result_e::completed;
+    return encode_run_result_e::completed;
   }
 
   input::touch_port_t make_port(platf::display_t *display, const config_t &config) {
@@ -6172,32 +2845,11 @@ namespace video {
   std::unique_ptr<platf::encode_device_t> make_encode_device(
     platf::display_t &disp,
     const encoder_t &encoder,
-    const config_t &config,
-    bool deferred_avcodec = false) {
+    const config_t &config) {
     std::unique_ptr<platf::encode_device_t> result;
-
-#ifdef _WIN32
-    if (&encoder == &amdvce_ffmpeg && native_amf_lifecycle_gate.is_quarantined()) {
-      BOOST_LOG(error) << "AMF: refusing FFmpeg initialization while the AMD runtime is quarantined"sv;
-      return nullptr;
-    }
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    if (&encoder == &nvenc && native_nvenc_runtime_quarantined.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "NvEnc: native runtime is quarantined after an unsafe teardown; refusing to create another native session until host restart"sv;
-      return nullptr;
-    }
-#endif
 
     const bool display_is_hdr = disp.is_hdr();
     bool hdr_display = display_is_hdr;
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-    // When NVIDIA TrueHDR (RTX HDR) is enabled for an HDR stream, synthesize HDR from an
-    // SDR capture. The source display may intentionally remain SDR; the actual SDR->HDR
-    // conversion happens in the encode device's convert() step.
-    const bool rtx_hdr_stream = config.rtx_hdr_active;
-    hdr_display = hdr_display || rtx_hdr_stream;
-#endif
 
     auto colorspace = colorspace_from_client_config(config, hdr_display);
 
@@ -6235,26 +2887,12 @@ namespace video {
     }
 
     if (dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get())) {
-      result = deferred_avcodec ?
-                 disp.make_deferred_avcodec_encode_device(pix_fmt) :
-                 disp.make_avcodec_encode_device(pix_fmt);
-    } else if (dynamic_cast<const encoder_platform_formats_nvenc *>(encoder.platform_formats.get())) {
-      result = disp.make_nvenc_encode_device(pix_fmt);
-    } else if (dynamic_cast<const encoder_platform_formats_amf *>(encoder.platform_formats.get())) {
-      result = disp.make_amf_encode_device(pix_fmt);
-#ifdef __APPLE__
+      result = disp.make_avcodec_encode_device(pix_fmt);
     } else if (dynamic_cast<const encoder_platform_formats_vt *>(encoder.platform_formats.get())) {
       result = disp.make_vt_encode_device(pix_fmt);
-#endif
     }
 
     if (result) {
-#ifdef __linux__
-      if (config.rtx_hdr_active && (!result->supports_rtx_hdr() || display_is_hdr)) {
-        BOOST_LOG(error) << "RTX HDR requires an SDR capture source and a CUDA/GL NVIDIA encoder on Linux.";
-        return {};
-      }
-#endif
       result->colorspace = colorspace;
       result->rtx_hdr_active = config.rtx_hdr_active;
 
@@ -6264,14 +2902,6 @@ namespace video {
       // and would return SDR-mode luminance, which clients like moonlight-xbox push straight
       // into the HDMI HDR InfoFrame.
       if (colorspace_is_hdr(colorspace)) {
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-        if (config.rtx_hdr_active) {
-          // SDR source + TrueHDR: report the conversion's target peak, not the capture panel's.
-          result->hdr_metadata = synthesize_rtx_hdr_metadata(config.rtx_hdr_peak_nits);
-          result->hdr_metadata_valid = true;
-          BOOST_LOG(info) << "RTX HDR: synthesized HDR10 metadata (peak " << result->hdr_metadata.maxDisplayLuminance << " nits) for SDR source";
-        } else
-#endif
         if (display_is_hdr && disp.get_hdr_metadata(result->hdr_metadata)) {
           result->hdr_metadata_valid = true;
         } else {
@@ -6287,7 +2917,6 @@ namespace video {
     sync_session_t encode_session;
 
     encode_session.ctx = &ctx;
-    const auto initialization_deadline = std::chrono::steady_clock::now() + 5s;
     initialization_cancel_t initialization_cancelled = [&]() {
       return ctx.shutdown_event && ctx.shutdown_event->peek();
     };
@@ -6296,22 +2925,6 @@ namespace video {
     std::unique_ptr<encode_session_t> session;
     bool session_hdr_metadata_valid = false;
     SS_HDR_METADATA session_hdr_metadata {};
-#ifdef _WIN32
-    if (&encoder == &amdvce_ffmpeg) {
-      bool legacy_cancelled = false;
-      bool legacy_gate_contended = false;
-      auto legacy = make_legacy_amf_session_bounded(
-        disp, ctx.config, img.width, img.height,
-        initialization_deadline, initialization_cancelled,
-        legacy_cancelled, legacy_gate_contended);
-      if (legacy_cancelled || legacy_gate_contended) return std::nullopt;
-      if (legacy) {
-        session = std::move(legacy->session);
-        session_hdr_metadata_valid = legacy->hdr_metadata_valid;
-        session_hdr_metadata = legacy->hdr_metadata;
-      }
-    } else
-#endif
     {
       encode_device = make_encode_device(*disp, encoder, ctx.config);
       if (encode_device) {
@@ -6327,7 +2940,7 @@ namespace video {
     if (!session) {
       session = make_encode_session(
         disp.get(), encoder, ctx.config, img.width, img.height,
-        std::move(encode_device), initialization_deadline, initialization_cancelled);
+        std::move(encode_device));
     }
     if (!session) {
       return std::nullopt;
@@ -6340,10 +2953,6 @@ namespace video {
     }
 
     if (initialization_cancelled()) {
-#ifdef _WIN32
-      if (&encoder == &amdvce_ffmpeg) destroy_legacy_amf_session_bounded(session, "cancelled encoder initialization"sv);
-      else
-#endif
       destroy_encode_session_bounded(session, "cancelled encoder initialization"sv);
       return std::nullopt;
     }
@@ -6484,11 +3093,6 @@ namespace video {
     auto ec = platf::capture_e::ok;
     while (encode_session_ctx_queue.running()) {
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
-#ifdef _WIN32
-        if (frame_captured && img && display_p >= 0 && static_cast<std::size_t>(display_p) < display_names.size()) {
-          observe_recovery_capture_frame(display_names[display_p], disp->recovery_capture_instance);
-        }
-#endif
         if (frame_captured && !img) {
           BOOST_LOG(error) << "Capture backend reported a frame without an image"sv;
           ec = platf::capture_e::error;
@@ -6601,18 +3205,6 @@ namespace video {
             // Otherwise a requested keyframe is not delayed behind the repeat: the last
             // input is encoded as the IDR now, unstamped like the no-new-frame path.
 
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-            if (refresh_rtx_hdr_metadata_if_needed(
-                  ctx->config,
-                  pos->session.get(),
-                  ctx->hdr_events,
-                  ctx->last_hdr_info,
-                  ctx->rtx_hdr_metadata_refresh
-                  )) {
-              pos->session->request_idr_frame();
-            }
-#endif
-
             pos->bootstrap.current_input_placeholder = placeholder_input;
 
             if (!placeholder_input) {
@@ -6638,8 +3230,7 @@ namespace video {
           }
 
           if (placeholder_input) {
-            auto *amf_session = dynamic_cast<amf_encode_session_t *>(pos->session.get());
-            pos->bootstrap.placeholder_encoded = !amf_session || amf_session->has_emitted_any_frame();
+            pos->bootstrap.placeholder_encoded = true;
           }
 
           pos->session->request_normal_frame();
@@ -6768,12 +3359,6 @@ namespace video {
     hdr_info = std::make_unique<hdr_info_raw_t>(false);
     if (colorspace_is_hdr(colorspace)) {
       SS_HDR_METADATA metadata {};
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-      if (config.rtx_hdr_active) {
-        metadata = synthesize_rtx_hdr_metadata(config.rtx_hdr_peak_nits);
-        hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
-      } else
-#endif
       if (display_is_hdr && disp.get_hdr_metadata(metadata)) {
         hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
       } else {
@@ -6871,9 +3456,6 @@ namespace video {
     std::vector<std::uint8_t> frame;
     std::size_t critical_bytes = 0;
     pyrowave::policy::detail_fec_controller_t detail_fec_controller(config.framerate);
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-    rtx_hdr_metadata_refresh_state_t metadata_refresh;
-#endif
     while (true) {
       raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
       // Capture can change before the first encoded packet too.
@@ -6923,9 +3505,6 @@ namespace video {
 
       if (pending_hdr_info) raise_hdr_info_if_changed(hdr_event, last_hdr_info, std::move(pending_hdr_info));
       // Every PyroWave frame is intra-coded; refreshed metadata precedes it.
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-      refresh_rtx_hdr_metadata_if_needed(config, nullptr, hdr_event, last_hdr_info, metadata_refresh);
-#endif
 
       const auto detail_fec = params.critical_fec && params.framing == pyrowave::policy::framing_e::records ?
                                 detail_fec_controller.observe(frame, submitted_at, config.bitrate) :
@@ -7000,13 +3579,6 @@ namespace video {
     rtx_hdr_metadata_refresh_state_t rtx_hdr_metadata_refresh;
 
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
-#if defined(_WIN32) || (defined(__linux__) && defined(SUNSHINE_BUILD_CUDA))
-    int consecutive_encoder_initialization_failures = 0;
-#endif
-#ifdef _WIN32
-    int consecutive_native_amf_runtime_failures = 0;
-    amf::lifecycle::initialization_fallback_t amd_initialization_fallback;
-#endif
 
     // Encoding takes place on this thread (async-capture mode; capture lives in
     // capture_thread_async at critical already). Match it so neither half of the
@@ -7050,14 +3622,7 @@ namespace video {
         BOOST_LOG(error) << "No encoder available for async capture"sv;
         return;
       }
-#ifdef _WIN32
-      if (config::video.encoder.empty() && enc_ptr == &amdvce_ffmpeg &&
-          native_amf_probe_retry_allowed.load(std::memory_order_acquire)) {
-        enc_ptr = &amdvce_experimental;
-      }
-#endif
       auto &encoder = *enc_ptr;
-      const auto initialization_deadline = std::chrono::steady_clock::now() + 5s;
       initialization_cancel_t initialization_cancelled = [&]() {
         return shutdown_event->peek() || source_ctx.reinit_event.peek() || !images->running();
       };
@@ -7066,101 +3631,12 @@ namespace video {
       std::unique_ptr<encode_session_t> prepared_session;
       bool session_hdr_metadata_valid = false;
       SS_HDR_METADATA session_hdr_metadata {};
-      bool initialization_was_cancelled = false;
-      bool initialization_gate_contended = false;
-#ifdef _WIN32
-      if (&encoder == &amdvce_experimental || &encoder == &amdvce_ffmpeg) {
-        using failure_e = amf::lifecycle::initialization_failure_e;
-        using result_t = amf::lifecycle::initialization_result_t<legacy_amf_session_bundle_t>;
-        const bool automatic = config::video.encoder.empty();
-        const auto &amd = config::video.amd;
-        const bool native_options = amd.amd_av1_tiles != 0 || amd.amd_ltr_frames != 0 ||
-                                    amd.amd_input_queue_size != 0 || amd.amd_smart_access_video ||
-                                    amd.amd_lowlatency_mode || amd.amd_high_motion_quality_boost ||
-                                    amd.amd_av1_screen_content || amd.amd_av1_latency_mode;
-        const bool compatible = amf::lifecycle::legacy_stream_format_compatible(
-          config.videoFormat, config.chromaSamplingType, config.dynamicRange != 0,
-          config.enableIntraRefresh == 1, native_options, config.numRefFrames,
-          amdvce_ffmpeg.codec_from_config(config)[encoder_t::REF_FRAMES_RESTRICT]);
-        std::optional<sunshine_colorspace_t> native_colorspace;
-        std::optional<SS_HDR_METADATA> native_hdr_metadata;
-        const auto native = [&]() -> result_t {
-          auto device = make_encode_device(*display, encoder, config);
-          if (!device) return {std::nullopt, failure_e::device_or_capture};
-          legacy_amf_session_bundle_t bundle;
-          bundle.hdr_metadata_valid = device->hdr_metadata_valid;
-          bundle.hdr_metadata = device->hdr_metadata;
-          native_colorspace = device->colorspace;
-          if (device->hdr_metadata_valid) native_hdr_metadata = device->hdr_metadata;
-          failure_e failure = failure_e::device_or_capture;
-          bundle.session = make_encode_session(
-            display.get(), encoder, config, display->width, display->height,
-            std::move(device), initialization_deadline, initialization_cancelled,
-            &initialization_was_cancelled, &initialization_gate_contended, &failure);
-          if (bundle.session) return {std::move(bundle), failure_e::none};
-          if (initialization_was_cancelled) failure = failure_e::cancelled;
-          else if (initialization_gate_contended) failure = failure_e::busy;
-          else if (native_amf_lifecycle_gate.is_quarantined()) failure = failure_e::unsafe_runtime;
-          if (failure == failure_e::encoder_create || failure == failure_e::encoder_init) {
-            BOOST_LOG(error) << "AMF: native encoder creation/initialization failed after completed cleanup"sv;
-          }
-          return {std::nullopt, failure};
-        };
-        const auto legacy = [&]() -> result_t {
-          // Fresh bounded vendor budget after native cleanup. Reuse the exact
-          // negotiated config: codec, depth, chroma and HDR are never relaxed.
-          auto bundle = make_legacy_amf_session_bounded(
-            display, config, display->width, display->height,
-            std::chrono::steady_clock::now() + 5s, initialization_cancelled,
-            initialization_was_cancelled, initialization_gate_contended,
-            native_colorspace, native_hdr_metadata ? &*native_hdr_metadata : nullptr);
-          if (bundle && bundle->session) return {std::move(*bundle), failure_e::none};
-          return {std::nullopt, initialization_was_cancelled ? failure_e::cancelled :
-                                initialization_gate_contended ? failure_e::busy : failure_e::encoder_init};
-        };
-        if (&encoder == &amdvce_ffmpeg) amd_initialization_fallback.legacy = true;
-        auto initialized = amd_initialization_fallback.initialize(
-          automatic, compatible, native, legacy, [&](failure_e) {
-            BOOST_LOG(warning) << "AMF: automatic native initialization failed; trying amdvce_ffmpeg once for this stream with the same codec/depth/chroma/HDR. The next stream will retry native AMF"sv;
-          });
-        if (amd_initialization_fallback.legacy) enc_ptr = &amdvce_ffmpeg;
-        if (initialized.value) {
-          prepared_session = std::move(initialized.value->session);
-          session_hdr_metadata_valid = initialized.value->hdr_metadata_valid;
-          session_hdr_metadata = initialized.value->hdr_metadata;
-        } else if (amd_initialization_fallback.failed_rollback ||
-                   (!initialization_was_cancelled && !initialization_gate_contended)) {
-          BOOST_LOG(error) << "AMF: stream initialization failed (stage=" << amf::lifecycle::initialization_failure_name(initialized.failure)
-                           << ", implementation=" << enc_ptr->name << "); ending stream without changing negotiated format"sv;
-          return;
-        }
-      } else
-#endif
       {
         encode_device = make_encode_device(*display, encoder, config);
         if (encode_device) {
           session_hdr_metadata_valid = encode_device->hdr_metadata_valid;
           session_hdr_metadata = encode_device->hdr_metadata;
         }
-      }
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      if (!encode_device && !prepared_session && &encoder == &nvenc) {
-        ++consecutive_encoder_initialization_failures;
-        if (consecutive_encoder_initialization_failures >= 3) {
-          BOOST_LOG(error) << "NvEnc: native device creation failed 3 times; ending the stream without changing encoder implementations"sv;
-          return;
-        }
-        const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-        BOOST_LOG(warning) << "NvEnc: native device creation failed; retrying in " << retry_delay.count()
-                           << "ms without falling back to FFmpeg NVENC"sv;
-        std::this_thread::sleep_for(retry_delay);
-        continue;
-      }
-#endif
-      if (initialization_was_cancelled) continue;
-      if (initialization_gate_contended && !encode_device && !prepared_session) {
-        std::this_thread::sleep_for(100ms);
-        continue;
       }
       if (!encode_device && !prepared_session) {
         return;
@@ -7184,83 +3660,13 @@ namespace video {
         session_encoder,
         std::move(pending_hdr_info),
         channel_data,
-        initialization_deadline,
         initialization_cancelled,
         last_hdr_info,
         rtx_hdr_metadata_refresh
       );
-      if (encode_result == encode_run_result_e::native_nvenc_identity_failed) {
-        // No replacement encoder may resume this client decoder after identity
-        // was lost. The capture scope's guard stops images and signals shutdown.
-        BOOST_LOG(error) << "NvEnc: ending stream after output picture identity failure"sv;
-        return;
-      }
-#ifdef _WIN32
-      if (encode_result == encode_run_result_e::native_amf_failed && &session_encoder == &amdvce_experimental) {
-        // Runtime fatals (TDR, sustained backpressure, output stalls) are
-        // classified by the encoder layer as reinit requests. Rebuild the same
-        // native session like every other encoder does — never a silent
-        // amdvce_ffmpeg fallback — but stay bounded so a wedged driver cannot
-        // busy-loop the stream.
-        if (native_amf_lifecycle_gate.is_quarantined()) {
-          BOOST_LOG(error) << "AMF: native runtime failed while quarantined; ending the stream. Host restart is required before retrying AMD encoding"sv;
-          return;
-        }
-        ++consecutive_native_amf_runtime_failures;
-        if (consecutive_native_amf_runtime_failures >= 3) {
-          BOOST_LOG(error) << "AMF: native runtime failed 3 times without a stable session; ending the stream without changing encoder implementations"sv;
-          return;
-        }
-        BOOST_LOG(warning) << "AMF: native runtime failed; rebuilding the native session (attempt "
-                           << consecutive_native_amf_runtime_failures << " of 3)"sv;
-        continue;
-      }
-#endif
       if (encode_result == encode_run_result_e::initialization_failed) {
-#ifdef _WIN32
-        if (&session_encoder != &amdvce_experimental && &session_encoder != &amdvce_ffmpeg) {
-          continue;
-        }
-        if (native_amf_lifecycle_gate.is_quarantined()) {
-          BOOST_LOG(error) << "AMF: ending the stream after a watchdog timeout; host restart is required before retrying AMD encoding"sv;
-          return;
-        }
-        ++consecutive_encoder_initialization_failures;
-        if (consecutive_encoder_initialization_failures >= 3) {
-          BOOST_LOG(error) << "Encoder initialization failed 3 times; ending the stream instead of busy-looping"sv;
-          return;
-        }
-        const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-        BOOST_LOG(warning) << "Encoder initialization failed; retrying in " << retry_delay.count() << "ms";
-        std::this_thread::sleep_for(retry_delay);
-        continue;
-#else
-  #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-        if (&session_encoder == &nvenc) {
-          ++consecutive_encoder_initialization_failures;
-          if (consecutive_encoder_initialization_failures >= 3) {
-            BOOST_LOG(error) << "NvEnc: native session initialization failed 3 times; ending the stream without changing encoder implementations"sv;
-            return;
-          }
-          const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-          BOOST_LOG(warning) << "NvEnc: native session initialization failed; retrying in " << retry_delay.count()
-                             << "ms without falling back to FFmpeg NVENC"sv;
-          std::this_thread::sleep_for(retry_delay);
-        }
-  #endif
-        continue;
-#endif
-      }
-      if (encode_result == encode_run_result_e::temporarily_busy) {
-        std::this_thread::sleep_for(100ms);
         continue;
       }
-#if defined(_WIN32) || (defined(__linux__) && defined(SUNSHINE_BUILD_CUDA))
-      consecutive_encoder_initialization_failures = 0;
-#endif
-#ifdef _WIN32
-      consecutive_native_amf_runtime_failures = 0;
-#endif
     }
   }
 
@@ -7323,20 +3729,11 @@ namespace video {
     const encoder_t &encoder,
     const config_t &config,
     safe::signal_t *shutdown,
-    const encoder_t::codec_flags_t &probe_flags,
-    [[maybe_unused]] bool &amf_retry
+    const encoder_t::codec_flags_t &probe_flags
   ) {
     const int max_attempts = config.videoFormat >= 1 ? 3 : 1;  // HEVC/AV1 can fail transiently during probing
-    // The tight submission/wall-clock bounds exist for AMF drivers that stall in
-    // INPUT_FULL; probing for every other encoder keeps the pre-existing limits
-    // so this AMD-only change cannot alter NVENC/QSV/software negotiation.
-#ifdef _WIN32
-    const bool amf_probe = &encoder == &amdvce_experimental || &encoder == &amdvce_ffmpeg;
-#else
-    const bool amf_probe = false;
-#endif
-    const auto probe_timeout = amf_probe ? std::chrono::seconds {5} : std::chrono::seconds {60};
-    const int max_probe_submissions = amf_probe ? 64 : 256;
+    const auto probe_timeout = std::chrono::seconds {60};
+    const int max_probe_submissions = 256;
     const auto probe_start = std::chrono::steady_clock::now();
     const auto probe_deadline = probe_start + probe_timeout;
     const auto codec_name = [&]() -> std::string_view {
@@ -7358,33 +3755,12 @@ namespace video {
       }
       auto validate_once = [&]() -> util::optional_t<int> {
         std::unique_ptr<encode_session_t> session;
-#ifdef _WIN32
-        if (&encoder == &amdvce_ffmpeg) {
-          bool legacy_cancelled = false;
-          bool legacy_gate_contended = false;
-          auto legacy = make_legacy_amf_session_bounded(
-            disp, config, disp->width, disp->height,
-            probe_deadline, []() { return false; },
-            legacy_cancelled, legacy_gate_contended, std::nullopt, nullptr, probe_flags);
-          if (legacy_cancelled || legacy_gate_contended) {
-            return util::false_v<util::optional_t<int>>;
-          }
-          if (legacy) session = std::move(legacy->session);
-        } else
-#endif
         {
           auto encode_device = make_encode_device(*disp, encoder, config);
           if (encode_device && !(shutdown && shutdown->peek())) {
-            amf::lifecycle::initialization_failure_e failure = amf::lifecycle::initialization_failure_e::device_or_capture;
             session = make_encode_session(
               disp.get(), encoder, config, disp->width, disp->height,
-              std::move(encode_device), probe_deadline, []() { return false; }, nullptr, nullptr, &failure, probe_flags);
-#ifdef _WIN32
-            if (&encoder == &amdvce_experimental && config.videoFormat == 0) {
-              amf_retry = !session && (failure == amf::lifecycle::initialization_failure_e::encoder_create ||
-                                       failure == amf::lifecycle::initialization_failure_e::encoder_init);
-            }
-#endif
+              std::move(encode_device), probe_flags);
           }
         }
         if (!session) {
@@ -7392,18 +3768,11 @@ namespace video {
         }
         auto bounded_probe_teardown = util::fail_guard([&]() {
           if (encoder.flags & OWNER_THREAD_TEARDOWN) {
-            // Apply the same context ownership rule during probes and live
-            // capture, including the FFmpeg CUDA and VAAPI conversion devices.
+            // Apply the same context ownership rule during probes and live capture.
             std::lock_guard lock {encode_session_teardown_mutex};
             session.reset();
             return;
           }
-#ifdef _WIN32
-          if (&encoder == &amdvce_ffmpeg) {
-            destroy_legacy_amf_session_bounded(session, "probe"sv);
-            return;
-          }
-#endif
           destroy_encode_session_bounded(session, "probe"sv);
         });
 
@@ -7411,9 +3780,6 @@ namespace video {
           return util::false_v<util::optional_t<int>>;
         }
 
-        // Keep the probe image alive while native AMF primes a lookahead pipeline.
-        // Every PA input is rendered into a newly reserved ring surface; repeatedly
-        // submitting the first surface cannot make progress if AMF still owns it.
         auto probe_img = disp->alloc_img();
         if (!probe_img || disp->dummy_img(probe_img.get()) || session->convert(*probe_img)) {
           return util::false_v<util::optional_t<int>>;
@@ -7425,12 +3791,8 @@ namespace video {
         auto probe_mail = std::make_shared<safe::mail_raw_t>();
         auto packets = probe_mail->queue<packet_t>(mail::video_packets);
 
-        // Bound the whole codec probe by both submissions and wall time. An AMF driver
-        // stalled in INPUT_FULL can make a single encode() call take hundreds of
-        // milliseconds, so the old 256-attempt limit could block startup for minutes
-        // and even outlive the service shutdown watchdog. The deadline is shared by
-        // HEVC/AV1 retries below, keeping the complete validation below one watchdog
-        // interval while still leaving ample time for a cold hardware encoder.
+        // Bound the whole codec probe by both submissions and wall time. The deadline
+        // is shared by HEVC/AV1 retries below.
         for (int probe_attempts = 0; !packets->peek(); ++probe_attempts) {
           if (shutdown && shutdown->peek()) {
             return util::false_v<util::optional_t<int>>;
@@ -7447,11 +3809,6 @@ namespace video {
           // Every submitted surface needs a unique PTS. Reusing frame index 1 for
           // hundreds of probe submissions violates the normal encoder contract and
           // makes delayed/catch-up output indistinguishable from a duplicate frame.
-          if (probe_attempts > 0 && dynamic_cast<amf_encode_session_t *>(session.get()) &&
-              session->convert(*probe_img)) {
-            BOOST_LOG(error) << "Encoder probe could not prepare the next native AMF lookahead surface"sv;
-            return util::false_v<util::optional_t<int>>;
-          }
           const auto probe_frame_index = static_cast<int64_t>(probe_attempts) + 1;
           if (encode(probe_frame_index, *session, packets, nullptr, {}, {}, {})) {
             return util::false_v<util::optional_t<int>>;
@@ -7485,17 +3842,11 @@ namespace video {
       if (shutdown && shutdown->peek()) {
         return -1;
       }
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      if (&encoder == &nvenc && native_nvenc_runtime_quarantined.load(std::memory_order_acquire)) {
-        BOOST_LOG(error) << "NvEnc: native probe teardown was unsafe; rejecting the probe result and quarantining native NVENC until process restart"sv;
-        return -1;
-      }
-#endif
       if (result) {
         return *result;
       }
 
-      if (attempt < max_attempts && (!amf_probe || std::chrono::steady_clock::now() < probe_deadline)) {
+      if (attempt < max_attempts) {
         BOOST_LOG(debug) << "Encoder probe: failed to validate "sv << codec_name << " config (attempt "sv
                          << attempt << "/" << max_attempts << "), retrying."sv;
         std::this_thread::sleep_for(std::chrono::milliseconds {50});
@@ -7507,48 +3858,8 @@ namespace video {
     return -1;
   }
 
-#ifdef _WIN32
-  capture_probe_result_e probe_capture(const config_t &config) {
-    std::lock_guard<std::mutex> lock(encoder_probe_mutex);
-    if (!chosen_encoder) {
-      return capture_probe_result_e::encoder_unavailable;
-    }
-    display_device::DisplayRecoveryBehaviorGuard skip_recovery(display_device::DisplayRecoveryBehavior::Skip);
-    const auto type = chosen_encoder->platform_formats->dev_type;
-    std::vector<std::string> outputs;
-    int selected = -1;
-    if (config.capture_source == capture_source_e::exact_output) {
-      if (!config.capture_output || config.capture_output->empty()) {
-        return capture_probe_result_e::display_unavailable;
-      }
-      // Enumeration filters Desktop Duplication failures such as access denied.
-      // Open the exact recovery target even if that filter cannot see it; the
-      // native open reports whether this is a display or secure-desktop error.
-      outputs.push_back(display_device::map_output_name(*config.capture_output));
-      if (outputs.back().empty()) {
-        return capture_probe_result_e::display_unavailable;
-      }
-      selected = 0;
-    } else {
-      refresh_displays(type, outputs, selected);
-    }
-    if (outputs.empty() || selected < 0 || selected >= static_cast<int>(outputs.size())) {
-      return capture_probe_result_e::display_unavailable;
-    }
-    // Match normal capture selection and adapter policy. Never publish a probe
-    // as a live capture instance or retain its backend across RTSP admission.
-    auto display = platf::display(type, outputs[selected], config);
-    if (display) {
-      return capture_probe_result_e::ready;
-    }
-    return platf::dxgi::capture_initialization_display_unavailable ?
-             capture_probe_result_e::display_unavailable :
-             capture_probe_result_e::capture_failed;
-  }
-#endif
-
-  // Codec validation needs tentative flags in the encoder-opening code,
-  // including the legacy AMF worker. Keep them private until validation ends.
+  // Codec validation needs tentative flags in the encoder-opening code.
+  // Keep them private until validation ends.
   struct encoder_probe_flags_t {
     encoder_t::codec_flags_t h264, hevc, av1;
 
@@ -7579,12 +3890,8 @@ namespace video {
     const int hevc_mode,
     const int av1_mode,
     safe::signal_t *shutdown,
-    encoder_probe_flags_t &flags,
-    bool &amf_retry
+    encoder_probe_flags_t &flags
   ) {
-#ifdef _WIN32
-    (void) probe_display_name;
-#endif
     const auto cancelled = [shutdown]() { return shutdown && shutdown->peek(); };
     if (cancelled()) {
       return false;
@@ -7615,7 +3922,7 @@ namespace video {
     };
 
     const auto validate_probe_config = [&](const config_t &config) {
-      return validate_config(disp, encoder, config, shutdown, flags.for_codec(config.videoFormat), amf_retry);
+      return validate_config(disp, encoder, config, shutdown, flags.for_codec(config.videoFormat));
     };
 
     const auto reset_probe_display = [&](const config_t &probe_config) {
@@ -7623,32 +3930,6 @@ namespace video {
         disp.reset();
         return;
       }
-#ifdef _WIN32
-      // Encoder capability validation is intentionally independent of WGC,
-      // Desktop Duplication, GDI publication, and the interactive desktop.
-      // A short retry covers transient D3D device creation without waiting for
-      // display topology to converge.
-      disp.reset();
-      for (int attempt = 0; attempt < 2 && !disp && !cancelled(); ++attempt) {
-        disp = make_synthetic_probe_display(
-          encoder.platform_formats->dev_type,
-          probe_config,
-          required_adapter
-        );
-        if (!disp && attempt == 0 && !cancelled()) {
-          std::this_thread::sleep_for(100ms);
-        }
-      }
-#else
-  #if defined(SUNSHINE_BUILD_CUDA)
-      if (&encoder == &nvenc && !required_adapter) {
-        // Encoder capability probing does not need access to a scanout
-        // framebuffer. A blank GL/CUDA source isolates the native API probe
-        // from KMS privileges while the real stream still uses KMS capture.
-        BOOST_LOG(info) << "NvEnc: using a synthetic GL/CUDA source for encoder-only probing; KMS capture readiness is validated separately"sv;
-        disp = ::cuda::make_nvenc_probe_display(probe_config);
-      } else
-  #endif
       {
         reset_display(
           disp,
@@ -7658,7 +3939,6 @@ namespace video {
           required_adapter
         );
       }
-#endif
     };
 
     // First, test encoder viability
@@ -7895,19 +4175,7 @@ namespace video {
       BOOST_LOG(info) << "PyroWave is disabled by configuration"sv;
       return 1;
     }
-#ifdef SUNSHINE_ENABLE_PYROWAVE
-    const auto started = std::chrono::steady_clock::now();
-    std::string detail;
-    const bool supported = pyrowave::host::probe(adapter, detail);
-    const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started);
-    if (supported) {
-      BOOST_LOG(info) << "Found PyroWave encoder [Vulkan] (probe took "sv << elapsed.count() << " ms)"sv;
-      return 2;
-    }
-    BOOST_LOG(info) << "PyroWave is unavailable: "sv << detail;
-#else
     (void) adapter;
-#endif
     return 1;
   }
 
@@ -7945,30 +4213,6 @@ namespace video {
         BOOST_LOG(warning) << "Unable to record the final encoder probe adapter key.";
       }
     });
-#ifdef _WIN32
-    {
-      const auto adapter_resolution = platf::resolve_adapter(
-        config::video.adapter_name,
-        config::video.adapter_pnp_id
-      );
-      const auto wgc_adapter_luid = platf::dxgi::get_last_wgc_adapter_luid();
-      BOOST_LOG(info)
-        << "Encoder probe adapter identity: configured_name='" << config::video.adapter_name
-        << "', configured_pnp_id='" << config::video.adapter_pnp_id
-        << "', resolution=" << platf::adapter_resolution_status_name(adapter_resolution.status)
-        << ", resolved_name='" << adapter_resolution.description
-        << "', resolved_pnp_id='" << adapter_resolution.pnp_id
-        << "', configured_output='" << config::get_active_output_name()
-        << "', probe_output='" << probe_target.display_name
-        << "', wgc_luid="
-        << (wgc_adapter_luid ?
-              std::to_string(wgc_adapter_luid->HighPart) + ":" + std::to_string(wgc_adapter_luid->LowPart) :
-              std::string("<none>"))
-        << ", effective_cache_adapter='" << cache_key.adapter_identity
-        << "', effective_cache_source=" << cache_key.adapter_identity_source
-        << '.';
-    }
-#endif
     const bool hevc_mode_auto = config::video.hevc_mode == 0;
     const bool av1_mode_auto = config::video.av1_mode == 0;
     const bool wants_hdr = (config::video.hevc_mode == 3) || (config::video.av1_mode == 3);
@@ -7993,33 +4237,10 @@ namespace video {
     const auto previous_encoder = chosen_encoder;
     int hevc_mode = config::video.hevc_mode;
     int av1_mode = config::video.av1_mode;
-#ifdef __linux__
-    // VA-API checks the requested HEVC level while opening the probe display.
-    // Other threads still see the last completed level.
-    capture_probe_hevc_mode = &hevc_mode;
-    auto clear_capture_probe_mode = util::fail_guard([]() { capture_probe_hevc_mode = nullptr; });
-#endif
 
     std::map<encoder_t *, encoder_probe_flags_t> probe_flags;
-    bool amf_retry = false;
-#ifdef _WIN32
-    amf_retry = native_amf_probe_retry_allowed.load(std::memory_order_acquire);
-#endif
 
     auto encoder_list = encoders;
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    const auto nvenc_selection_policy = nvenc::encoder_selection_policy(config::video.encoder);
-    if (!nvenc_selection_policy.include_native) {
-      encoder_list.erase(std::remove(encoder_list.begin(), encoder_list.end(), &nvenc), encoder_list.end());
-    }
-#endif
-#ifdef _WIN32
-    const auto amf_selection_policy = amf::lifecycle::encoder_selection_policy(config::video.encoder);
-    // Prefer native AMD automatically; explicit implementation choices remain strict.
-    if (!amf_selection_policy.include_experimental) {
-      encoder_list.erase(std::remove(encoder_list.begin(), encoder_list.end(), &amdvce_experimental), encoder_list.end());
-    }
-#endif
 
     // Use a local variable for encoder selection during probing so that
     // chosen_encoder is never null while concurrent capture threads may read it.
@@ -8032,13 +4253,10 @@ namespace video {
       auto &flags = probe_flags[&encoder];
       const bool valid = validate_encoder(
         encoder, expect_failure, adapter, observed_adapter, probe_target.display_name,
-        hevc_mode, av1_mode, shutdown, flags, amf_retry
+        hevc_mode, av1_mode, shutdown, flags
       );
       if (!shutdown) {
         flags.publish(encoder);
-#ifdef _WIN32
-        native_amf_probe_retry_allowed.store(amf_retry, std::memory_order_release);
-#endif
       }
       return valid;
     };
@@ -8096,18 +4314,6 @@ namespace video {
 
       if (new_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-        if (nvenc_selection_policy.fail_closed) {
-          BOOST_LOG(error) << "Native NVENC was explicitly selected; refusing automatic fallback to legacy FFmpeg NVENC or another encoder"sv;
-          return -1;
-        }
-#endif
-#ifdef _WIN32
-        if (amf_selection_policy.fail_closed) {
-          BOOST_LOG(error) << "An AMD implementation was explicitly selected; refusing automatic fallback to another encoder"sv;
-          return -1;
-        }
-#endif
       }
     }
 
@@ -8185,12 +4391,8 @@ namespace video {
     }
     if (new_encoder == nullptr) {
       BOOST_LOG(fatal) << "Unable to initialize a working video encoder during startup."sv;
-#ifdef __APPLE__
       // Encoders are validated on a captured frame, so without the permission every one fails.
       const bool screen_capture_denied = !platf::is_screen_capture_allowed();
-#else
-      constexpr bool screen_capture_denied = false;
-#endif
       if (screen_capture_denied) {
         BOOST_LOG(fatal) << "Sunshine Enhanced isn't allowed to record the screen. Allow it in 'System Settings' -> "
                             "'Privacy & Security', then restart SunshineEnhanced."sv;
@@ -8212,31 +4414,6 @@ namespace video {
 
     auto &encoder = *new_encoder;
     const auto &flags = probe_flags.at(new_encoder);
-
-#ifdef _WIN32
-    if (&encoder == &amdvce_experimental && config::video.encoder.empty()) {
-      std::optional<platf::adapter_id_t> legacy_adapter;
-      const bool legacy_available = run_validation(
-        amdvce_ffmpeg, true, successful_probe_adapter ? successful_probe_adapter : required_adapter,
-        &legacy_adapter);
-      if (cancelled()) {
-        return std::nullopt;
-      }
-      BOOST_LOG(info) << "AMF: native is the automatic default; compatible FFmpeg initialization rollback is "
-                      << (legacy_available ? "available"sv : "unavailable"sv);
-      if (native_amf_lifecycle_gate.is_quarantined()) {
-        BOOST_LOG(error) << "AMF: capability probing left the runtime quarantined; refusing to start an AMD stream"sv;
-        return -1;
-      }
-    }
-    if (encoder.name == "software"sv) {
-      // Software is probed last, so reaching it means every hardware encoder —
-      // including native AMF — failed validation. Make the degradation loud:
-      // an AMD user should never discover software encoding from stutter alone.
-      BOOST_LOG(error) << "No hardware encoder passed validation; the SOFTWARE encoder was selected."sv;
-      BOOST_LOG(error) << "If this system has an AMD GPU, hardware encoding is NOT active. Check the AMD driver and FFmpeg AMF availability; automatic AMD selection prefers native AMF, with FFmpeg AMF available for compatible initialization failures."sv;
-    }
-#endif
 
     const std::array<bool, 3> yuv444_for_codec {
       flags.h264[encoder_t::PASSED] && flags.h264[encoder_t::YUV444],
@@ -8297,51 +4474,6 @@ namespace video {
     const bool av1_hdr_supported = flags.av1[encoder_t::DYNAMIC_RANGE];
     const bool cache_hdr_supported = hevc_hdr_supported || av1_hdr_supported;
     auto successful_cache_key = cache_key;
-#ifdef _WIN32
-    const auto required_adapter_identity = required_adapter ?
-                                             std::optional<std::string> {
-                                               adapter_cache_identity(*required_adapter)
-                                             } :
-                                             std::nullopt;
-    const auto observed_adapter_identity = successful_probe_adapter ?
-                                             std::optional<std::string> {
-                                               adapter_cache_identity(*successful_probe_adapter)
-                                             } :
-                                             std::nullopt;
-    const auto owned_cache_key = encoder_probe_policy::own_successful_cache_key(
-      encoder_probe_policy::cache_key_t {
-        .encoder_configuration = cache_key.encoder_configuration,
-        .adapter_identity = cache_key.adapter_identity,
-        .adapter_identity_resolved = cache_key.adapter_identity_resolved,
-      },
-      encoder_probe_policy::probe_observation_t {
-        .required_adapter = required_adapter_identity,
-        .observed_adapter = observed_adapter_identity,
-      }
-    );
-    if (!owned_cache_key) {
-      // Preserve the existing retry/non-required-adapter behavior: an explicit
-      // adapter mismatch fails the probe, while an Automatic probe with no
-      // observed identity clears any positive cache entry without publishing a
-      // cache hit. Neither path may claim ownership for the pending hint.
-      if (required_adapter) {
-        BOOST_LOG(error)
-          << "Encoder validation did not produce an observed adapter matching its required adapter; refusing to publish or cache its selection.";
-        if (cancelled()) {
-          return std::nullopt;
-        }
-        update_probe_cache(cache_key, false, false, false, false, false, false);
-        return -1;
-      }
-      successful_cache_key.adapter_identity = "unresolved-actual-probe-adapter";
-      successful_cache_key.adapter_identity_source = "actual-probe-display-unavailable";
-      successful_cache_key.adapter_identity_resolved = false;
-    } else {
-      successful_cache_key.adapter_identity = owned_cache_key->adapter_identity;
-      successful_cache_key.adapter_identity_source = "actual-probe-display";
-      successful_cache_key.adapter_identity_resolved = owned_cache_key->adapter_identity_resolved;
-    }
-#endif
     const advertised_encoder_capabilities_t successful_capabilities {
       .hevc_mode = hevc_mode,
       .av1_mode = av1_mode,
@@ -8355,9 +4487,6 @@ namespace video {
       for (const auto &[candidate, candidate_flags] : probe_flags) {
         candidate_flags.publish(*candidate);
       }
-#ifdef _WIN32
-      native_amf_probe_retry_allowed.store(amf_retry, std::memory_order_release);
-#endif
     }
     update_probe_cache(
       successful_cache_key,
@@ -8384,71 +4513,6 @@ namespace video {
     return probe_encoders_impl(nullptr).value_or(-1);
   }
 
-  // Linux only declaration
-  typedef int (*vaapi_init_avcodec_hardware_input_buffer_fn)(platf::avcodec_encode_device_t *encode_device, AVBufferRef **hw_device_buf);
-
-  util::Either<avcodec_buffer_t, int> vaapi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
-    avcodec_buffer_t hw_device_buf;
-
-    // If an egl hwdevice
-    if (encode_device->data) {
-      if (((vaapi_init_avcodec_hardware_input_buffer_fn) encode_device->data)(encode_device, &hw_device_buf)) {
-        return -1;
-      }
-
-      return hw_device_buf;
-    }
-
-    auto render_device = config::video.adapter_name.empty() ? nullptr : config::video.adapter_name.c_str();
-
-    auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_VAAPI, render_device, nullptr, 0);
-    if (status < 0) {
-      char string[AV_ERROR_MAX_STRING_SIZE];
-      BOOST_LOG(error) << "Failed to create a VAAPI device: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
-      return -1;
-    }
-
-    return hw_device_buf;
-  }
-
-#ifdef SUNSHINE_BUILD_VULKAN
-  typedef int (*vulkan_init_avcodec_hardware_input_buffer_fn)(platf::avcodec_encode_device_t *encode_device, AVBufferRef **hw_device_buf);
-
-  util::Either<avcodec_buffer_t, int> vulkan_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
-    avcodec_buffer_t hw_device_buf;
-
-    if (encode_device && encode_device->data) {
-      if (((vulkan_init_avcodec_hardware_input_buffer_fn) encode_device->data)(encode_device, &hw_device_buf)) {
-        return -1;
-      }
-      return hw_device_buf;
-    }
-
-    auto render_device = config::video.adapter_name.empty() ? nullptr : config::video.adapter_name.c_str();
-    auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_VULKAN, render_device, nullptr, 0);
-    if (status < 0) {
-      char string[AV_ERROR_MAX_STRING_SIZE];
-      BOOST_LOG(error) << "Failed to create a Vulkan device: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
-      return -1;
-    }
-
-    return hw_device_buf;
-  }
-#endif
-
-  util::Either<avcodec_buffer_t, int> cuda_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
-    avcodec_buffer_t hw_device_buf;
-
-    auto status = av_hwdevice_ctx_create(&hw_device_buf, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 1 /* AV_CUDA_USE_PRIMARY_CONTEXT */);
-    if (status < 0) {
-      char string[AV_ERROR_MAX_STRING_SIZE];
-      BOOST_LOG(error) << "Failed to create a CUDA device: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
-      return -1;
-    }
-
-    return hw_device_buf;
-  }
-
   util::Either<avcodec_buffer_t, int> vt_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
     avcodec_buffer_t hw_device_buf;
 
@@ -8461,40 +4525,6 @@ namespace video {
 
     return hw_device_buf;
   }
-
-#ifdef _WIN32
-}
-
-void do_nothing(void *) {
-}
-
-namespace video {
-  util::Either<avcodec_buffer_t, int> dxgi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device) {
-    avcodec_buffer_t ctx_buf {av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA)};
-    auto ctx = (AVD3D11VADeviceContext *) ((AVHWDeviceContext *) ctx_buf->data)->hwctx;
-
-    std::fill_n((std::uint8_t *) ctx, sizeof(AVD3D11VADeviceContext), 0);
-
-    auto device = (ID3D11Device *) encode_device->data;
-
-    device->AddRef();
-    ctx->device = device;
-
-    ctx->lock_ctx = (void *) 1;
-    ctx->lock = do_nothing;
-    ctx->unlock = do_nothing;
-
-    auto err = av_hwdevice_ctx_init(ctx_buf.get());
-    if (err) {
-      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
-      BOOST_LOG(error) << "Failed to create FFMpeg hardware device context: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, err);
-
-      return err;
-    }
-
-    return ctx_buf;
-  }
-#endif
 
   int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
     capture_thread_ctx.encoder_p = chosen_encoder;
@@ -8515,22 +4545,6 @@ namespace video {
 
   void end_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
     capture_thread_ctx.capture_ctx_queue->stop();
-
-#ifdef _WIN32
-    {
-      // The queue cannot interrupt a WGC helper handshake already in progress.
-      // Notify this generation without entering the driver. Release the borrowed
-      // display before joining, so capture reinit can still drain its references.
-      std::shared_ptr<platf::display_t> display;
-      {
-        auto lock = capture_thread_ctx.display_wp.lock();
-        display = capture_thread_ctx.display_wp->lock();
-      }
-      if (auto *windows_display = dynamic_cast<platf::dxgi::display_base_t *>(display.get())) {
-        windows_display->request_capture_stop();
-      }
-    }
-#endif
 
     capture_thread_ctx.capture_thread.join();
   }

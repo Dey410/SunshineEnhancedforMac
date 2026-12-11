@@ -201,7 +201,7 @@ It is off by default, installs the bundled Microsoft-signed usbip-win2 transport
 and may require a Windows restart. Then enable **DualSense waveform haptics** for
 an application, or choose **DualSense with waveform haptics** in Settings → Input
 to use it for all streams. Compatible games and a Moonlight client implementing
-waveform feedback are required. See the [Windows DualSense setup guide](windows-dualsense-haptics.md).
+waveform feedback are required.
 The USB/IP transport is shared with other applications and remains installed
 when Sunshine Enhanced is uninstalled.
 

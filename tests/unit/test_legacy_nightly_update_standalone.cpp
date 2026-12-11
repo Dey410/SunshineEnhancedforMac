@@ -4,23 +4,15 @@
 #include "../fixtures/update_release_feda692f.h"
 #include <cassert>
 #ifdef NDEBUG
-#error Legacy updater compatibility assertions must remain enabled.
+  #error Legacy updater compatibility assertions must remain enabled.
 #endif
 using nlohmann::json;
 
 json package(std::string tag) {
-#ifdef _WIN32
-  const auto name = "SunshineEnhancedSetup.exe";
-#elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
   const auto name = "Sunshine Enhanced-macOS-arm64.dmg";
 #else
   const auto name = "Sunshine Enhanced-macOS-x86_64.dmg";
-#endif
-#elif defined(__aarch64__)
-  const auto name = "sunshine-enhanced-fixture-aarch64.pkg.tar.zst";
-#else
-  const auto name = "sunshine-enhanced-fixture-x86_64.pkg.tar.zst";
 #endif
   return {{"tag_name", tag}, {"draft", false}, {"prerelease", true},
           {"assets", json::array({{{"name", name}, {"state", "uploaded"}, {"size", 1}}})}};

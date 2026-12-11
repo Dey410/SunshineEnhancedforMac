@@ -44,36 +44,12 @@ namespace release_selection {
     if (!release.is_object() || !release.contains("draft") || !release["draft"].is_boolean() || release["draft"].get<bool>() ||
         !release.contains("prerelease") || !release["prerelease"].is_boolean() ||
         !release.contains("tag_name") || !release["tag_name"].is_string()) return false;
-#ifdef _WIN32
-    auto version = release["tag_name"].get<std::string>();
-    if (version.starts_with('v')) version.erase(0, 1);
-    const bool package = asset(release, "SunshineEnhancedSetup.exe") || (!nightly &&
-      (asset(release, "SunshineEnhancedSetup-v" + version + ".exe") || asset(release, "SunshineEnhancedSetup-" + version + ".exe")));
-#elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
     const bool package = macos_package(release, true);
 #elif defined(__x86_64__) || defined(_M_X64)
     const bool package = macos_package(release, false);
 #else
     const bool package = false;
-#endif
-#else
-    bool package = false;
-    if (release.contains("assets") && release["assets"].is_array()) {
-      for (const auto &item : release["assets"]) {
-        if (!item.is_object() || !item.contains("name") || !item["name"].is_string()) continue;
-        const auto name = item["name"].get<std::string>();
-        if ((name.ends_with(".AppImage") || name.ends_with(".deb") || name.ends_with(".rpm") || name.ends_with(".pkg.tar.zst")) &&
-#if defined(__x86_64__)
-            (name.find("x86_64") != std::string::npos || name.find("amd64") != std::string::npos) &&
-#elif defined(__aarch64__)
-            (name.find("aarch64") != std::string::npos || name.find("arm64") != std::string::npos) &&
-#else
-            false &&
-#endif
-            asset(release, name)) package = true;
-      }
-    }
 #endif
     return package && (!nightly || (release["prerelease"].get<bool>() && asset(release, "SHA256SUMS")));
   }

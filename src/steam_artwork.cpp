@@ -30,16 +30,11 @@ extern "C" {
 
 #ifdef SUNSHINE_ENHANCED_STEAM_ARTWORK_IMAGE_LIBS
 extern "C" {
-#include <jpeglib.h>
-#include <png.h>
-#include <webp/decode.h>
+  #include <jpeglib.h>
+  #include <png.h>
+  #include <webp/decode.h>
 }
-#include <setjmp.h>
-#endif
-
-#ifdef _WIN32
-  #include <windows.h>
-  #include "platform/windows/steam_discovery.h"
+  #include <setjmp.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -164,14 +159,9 @@ namespace {
   }
 
   bool replace_atomically(const fs::path &temporary, const fs::path &target) {
-#ifdef _WIN32
-    return MoveFileExW(temporary.wstring().c_str(), target.wstring().c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
     std::error_code ec;
     fs::rename(temporary, target, ec);
     return !ec;
-#endif
   }
 
   bool write_meta(const fs::path &path, const platf::steam::artwork::source_fingerprint_t &fp) {
@@ -701,11 +691,7 @@ namespace platf::steam::artwork {
       return read_bytes(source);
     };
     const auto bytes = [&]() {
-#ifdef _WIN32
-      return windows_discovery::read_user_source(read_source);
-#else
       return read_source();
-#endif
     }();
     const auto png = convert_to_png(source, bytes);
     if (!png || png->size() > max_remote_bytes) return std::nullopt;
@@ -723,30 +709,6 @@ namespace platf::steam::artwork {
 
   fs::path session_cover(std::string_view provider, std::uint64_t id,
                          const std::string &revision, const fs::path &output, session_fetcher_t fetcher) {
-#if defined(__linux__)
-    if (revision.empty() || id == 0 || (provider != "steam" && provider != "lutris")) return {};
-    const auto marker = output.string() + ".session-meta";
-    std::ifstream metadata(marker);
-    std::string previous;
-    std::getline(metadata, previous);
-    if (previous == revision && regular(output) && valid_png(output)) return output;
-    const auto request = "provider-" + std::string(provider) + "-artwork:" + std::to_string(id);
-    std::optional<std::vector<std::uint8_t>> bytes;
-    if (fetcher) {
-      bytes = fetcher(request);
-    } else {
-      const auto payload = provider_scan::detail::capture_command(
-        "/usr/libexec/vibeshine/sunshine-enhanced-session-exec", request,
-        {std::chrono::duration_cast<std::chrono::milliseconds>(provider_scan::command_timeout), max_remote_bytes});
-      if (payload) bytes.emplace(payload->begin(), payload->end());
-    }
-    if (bytes && import_png(*bytes, output)) {
-      write_output(marker, std::vector<std::uint8_t>(revision.begin(), revision.end()));
-      return output;
-    }
-    // A transient session transition must not discard the last usable cover.
-    if (regular(output) && valid_png(output)) return output;
-#endif
     return {};
   }
 
@@ -766,11 +728,7 @@ namespace platf::steam::artwork {
   static sync_result_t sync_to_impl(const fs::path &source, const fs::path &output, bool trusted_cache) {
     sync_result_t result;
     const auto read_source = [trusted_cache](auto read) {
-#ifdef _WIN32
-      if (!trusted_cache) return windows_discovery::read_user_source(read);
-#else
       (void) trusted_cache;
-#endif
       return read();
     };
     const auto fp = read_source([&]() { return fingerprint(source); });
@@ -821,11 +779,7 @@ namespace platf::steam::artwork {
       // retaining the local image as an offline fallback.
       fs::path effective_source = source;
       const auto full_source_portrait = [&]() {
-#ifdef _WIN32
-        return windows_discovery::read_user_source([&]() { return full_portrait(source); });
-#else
         return full_portrait(source);
-#endif
       };
       if (source.empty() || !full_source_portrait()) {
         const auto remote = obtain_remote_portrait(game.app_id, game.artwork_path, appdata, fetcher);

@@ -3,7 +3,7 @@
  * @brief Platform-neutral interface of the PyroWave host encoder.
  *
  * PyroWave (https://github.com/Themaister/pyrowave) is an intra-only GPU wavelet
- * codec. It does not ride the avcodec/NVENC/AMF encoder_t abstraction: a session
+ * codec. It does not ride the avcodec/VideoToolbox encoder_t abstraction: a session
  * whose client negotiated bitStreamFormat 3 is encoded here whatever hardware
  * encoder was probed, and every frame is sent as an IDR frame. See
  * docs/pyrowave-protocol.md.

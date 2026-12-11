@@ -588,27 +588,7 @@ namespace remote_session {
   }
 
   monitor_runtime_state_t borrow_monitor_target(const std::string_view client, const std::uint64_t generation, const display_target::descriptor_t &target, const display_target::mode_t mode, const std::optional<std::string> requested_output) {
-#ifndef SUNSHINE_EXPERIMENTAL_TARGET_LEASES
     return {.error = "Exact target borrowing is an experimental private prototype and is disabled in this build.", .conflict = true};
-#else
-    display_target::probe_t probe;
-    { std::lock_guard lock {monitor_runtime_hooks_mutex}; probe = exact_target_probe; }
-    bool output_conflict = false;
-    const auto checked_probe = [&](const display_target::descriptor_t &descriptor) -> std::optional<display_target::observation_t> {
-      const auto observation = probe ? probe(descriptor) : std::nullopt;
-      if (observation && requested_output && !requested_output->empty() && observation->capture_output != *requested_output) {
-        output_conflict = true;
-        return std::nullopt;
-      }
-      return observation;
-    };
-    auto result = display_target::leases().acquire(std::string {client}, generation, target, mode, checked_probe);
-    if (output_conflict) result.error = "The paired-client output override conflicts with the retained exact target.";
-    const bool accepted = bool(result);
-    return {.accepted = accepted, .ready = bool(result), .output = result.output,
-      .error = result.error, .hdr_enabled = mode.hdr, .target_hold = std::move(result.hold),
-      .exact_target = std::move(result.target), .conflict = !accepted};
-#endif
   }
 
   monitor_runtime_state_t monitor_runtime_snapshot(const std::string_view client_uuid, const std::uint64_t generation) {

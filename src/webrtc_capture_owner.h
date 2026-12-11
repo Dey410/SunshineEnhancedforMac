@@ -20,9 +20,6 @@ namespace webrtc_stream {
 
   struct WebRtcCaptureTeardown: CaptureThreadOwner {
     std::thread feedback_thread;
-#ifdef SUNSHINE_ENABLE_WEBRTC
-    std::thread media_thread;
-#endif
     bool capture_was_active {false};
     std::optional<std::array<std::uint8_t, 16>> virtual_display_guid_bytes;
 

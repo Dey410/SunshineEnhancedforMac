@@ -19,11 +19,7 @@ TEST(ConfigVirtualDisplayLayout, ReadsEveryLayoutIgnoringCase) {
 }
 
 TEST(ConfigVirtualDisplayLayout, AutomaticIsMacOSsOwn) {
-#ifdef __APPLE__
   EXPECT_EQ(config::parse_virtual_display_layout("Automatic"), layout_e::automatic);
-#else
-  EXPECT_EQ(config::parse_virtual_display_layout("Automatic"), layout_e::exclusive);
-#endif
 }
 
 TEST(ConfigVirtualDisplayLayout, AnUnknownNameIsNoLayout) {

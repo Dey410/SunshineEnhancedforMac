@@ -12,17 +12,6 @@
 #include <thread>
 #include <utility>
 
-#if defined(__linux__)
-  #include <csignal>
-  #include <dirent.h>
-  #include <sys/stat.h>
-  #include <sys/types.h>
-  #include <unistd.h>
-#elif defined(_WIN32)
-  #include <windows.h>
-  #include <tlhelp32.h>
-#endif
-
 namespace platf::steam::lifecycle {
 namespace {
 
@@ -47,14 +36,7 @@ namespace {
       }
     }
     result = result.lexically_normal();
-#if defined(_WIN32)
-    // Windows paths are case-insensitive.  The returned path is only used for
-    // comparison; preserve the original process paths in the public result.
-    auto text = lower(result.generic_string());
-    return std::filesystem::path(text);
-#else
     return result;
-#endif
   }
 
   std::string basename(const std::filesystem::path &value) {
@@ -116,216 +98,23 @@ namespace {
     std::optional<process_snapshot> snapshot() override { return snapshot_processes(); }
   };
 
-#if defined(__linux__)
-  std::optional<process_id_t> parse_pid(const char *name) {
-    if (!name || !*name) {
-      return std::nullopt;
-    }
-    process_id_t value = 0;
-    for (const auto *cursor = name; *cursor; ++cursor) {
-      if (*cursor < '0' || *cursor > '9') {
-        return std::nullopt;
-      }
-      value = value * 10 + static_cast<process_id_t>(*cursor - '0');
-    }
-    return value == 0 ? std::nullopt : std::optional<process_id_t>(value);
-  }
-
-  struct proc_stat_identity {
-    process_id_t parent_pid = 0;
-    std::uint64_t start_time_ticks = 0;
-  };
-
-  std::optional<proc_stat_identity> read_proc_stat(process_id_t pid) {
-    std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
-    std::string line((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (line.empty()) {
-      return std::nullopt;
-    }
-    // comm may contain spaces and ')' characters.  The final ')' before the
-    // state field is the reliable delimiter for /proc/<pid>/stat.
-    const auto close = line.rfind(')');
-    if (close == std::string::npos || close + 2 >= line.size()) {
-      return std::nullopt;
-    }
-    std::string fields = line.substr(close + 2);  // state, ppid, ..., starttime
-    std::istringstream stream(fields);
-    char state = 0;
-    if (!(stream >> state)) {
-      return std::nullopt;
-    }
-    proc_stat_identity identity;
-    if (!(stream >> identity.parent_pid)) {
-      return std::nullopt;
-    }
-    // Fields after the command name start at state=3.  We consumed state and
-    // ppid, so field 22 (starttime) follows fields 5 through 21.
-    std::string ignored;
-    for (int field = 5; field <= 21; ++field) {
-      if (!(stream >> ignored)) {
-        return std::nullopt;
-      }
-    }
-    if (!(stream >> identity.start_time_ticks)) {
-      return std::nullopt;
-    }
-    return identity;
-  }
-
-  std::filesystem::path read_link(const std::string &path) {
-    std::error_code error;
-    return std::filesystem::read_symlink(path, error);
-  }
-
-  std::vector<std::string> read_command_line(process_id_t pid) {
-    std::ifstream file("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
-    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    std::vector<std::string> result;
-    std::size_t start = 0;
-    for (std::size_t position = 0; position <= bytes.size(); ++position) {
-      if (position == bytes.size() || bytes[position] == '\0') {
-        if (position > start) {
-          result.emplace_back(bytes.substr(start, position - start));
-        }
-        start = position + 1;
-      }
-    }
-    return result;
-  }
-#elif defined(_WIN32)
-  std::uint64_t file_time_ticks(const FILETIME &value) {
-    ULARGE_INTEGER ticks {};
-    ticks.LowPart = value.dwLowDateTime;
-    ticks.HighPart = value.dwHighDateTime;
-    return ticks.QuadPart;
-  }
-
-  std::optional<process_info> read_windows_process(const PROCESSENTRY32W &entry) {
-    process_info info;
-    info.pid = entry.th32ProcessID;
-    info.parent_pid = entry.th32ParentProcessID;
-    // Keep every enumerated PID in the baseline even when Windows denies a
-    // query handle. This prevents a temporarily inaccessible existing process
-    // from being mistaken for a process created by the game launch.
-    info.executable = entry.szExeFile;
-
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-    if (!process) {
-      return info;
-    }
-
-    std::wstring image(32768, L'\0');
-    DWORD image_size = static_cast<DWORD>(image.size());
-    if (QueryFullProcessImageNameW(process, 0, image.data(), &image_size)) {
-      image.resize(image_size);
-      info.executable = image;
-    }
-
-    FILETIME creation {}, exit {}, kernel {}, user {};
-    if (GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
-      info.start_time_ticks = file_time_ticks(creation);
-    }
-    CloseHandle(process);
-    return info;
-  }
-
-  bool process_has_window(process_id_t pid) {
-    struct state_t {
-      DWORD pid;
-      bool found;
-    } state {static_cast<DWORD>(pid), false};
-    EnumWindows([](HWND window, LPARAM parameter) -> BOOL {
-      auto &state = *reinterpret_cast<state_t *>(parameter);
-      DWORD owner = 0;
-      GetWindowThreadProcessId(window, &owner);
-      if (owner == state.pid) {
-        state.found = true;
-        PostMessageW(window, WM_CLOSE, 0, 0);
-      }
-      return TRUE;
-    }, reinterpret_cast<LPARAM>(&state));
-    return state.found;
-  }
-
-  std::optional<std::uint64_t> windows_process_start_time(process_id_t pid) {
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
-    if (!process) {
-      return std::nullopt;
-    }
-    FILETIME creation {}, exit {}, kernel {}, user {};
-    const bool success = GetProcessTimes(process, &creation, &exit, &kernel, &user);
-    CloseHandle(process);
-    if (!success) {
-      return std::nullopt;
-    }
-    return file_time_ticks(creation);
-  }
-#endif
-
   class native_controller final : public process_controller {
   public:
     bool signal(process_id_t pid, signal_kind kind) override {
-#if defined(__linux__)
-      const int value = kind == signal_kind::terminate ? SIGTERM : SIGKILL;
-      return ::kill(static_cast<pid_t>(pid), value) == 0;
-#elif defined(_WIN32)
-      if (kind == signal_kind::terminate && process_has_window(pid)) {
-        return true;
-      }
-      HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
-      if (!process) {
-        return false;
-      }
-      const bool stopped = TerminateProcess(process, 1) != FALSE;
-      CloseHandle(process);
-      return stopped;
-#else
       (void) pid;
       (void) kind;
       return false;
-#endif
     }
 
     bool alive(process_id_t pid) override {
-#if defined(__linux__)
-      if (::kill(static_cast<pid_t>(pid), 0) == 0) {
-        return true;
-      }
-      return errno == EPERM;
-#elif defined(_WIN32)
-      HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-      if (!process) {
-        return false;
-      }
-      const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-      CloseHandle(process);
-      return running;
-#else
       (void) pid;
       return false;
-#endif
     }
 
     bool identity_matches(process_id_t pid, const process_info &expected) override {
-#if defined(__linux__)
-      if (expected.start_time_ticks == 0) {
-        return true;
-      }
-      const auto current = read_proc_stat(pid);
-      return current && current->start_time_ticks == expected.start_time_ticks;
-#elif defined(_WIN32)
-      // Creation time is stable for the lifetime of a Windows process and
-      // protects the delayed force-stop path from signalling a reused PID.
-      if (expected.start_time_ticks == 0) {
-        return false;
-      }
-      const auto current = windows_process_start_time(pid);
-      return current && *current == expected.start_time_ticks;
-#else
       (void) pid;
       (void) expected;
       return true;
-#endif
     }
 
     void sleep_for(std::chrono::milliseconds duration) override {
@@ -351,11 +140,7 @@ bool path_is_within(const std::filesystem::path &path,
     if (candidate_it == candidate.end()) {
       return false;
     }
-#if defined(_WIN32)
-    if (lower(candidate_it->generic_string()) != lower(root_it->generic_string())) {
-#else
     if (candidate_it->generic_string() != root_it->generic_string()) {
-#endif
       return false;
     }
   }
@@ -455,65 +240,8 @@ association_result associate(const process_snapshot &baseline,
 
 std::optional<process_snapshot> snapshot_processes() {
   process_snapshot result;
-#if defined(__linux__)
-  DIR *directory = ::opendir("/proc");
-  if (!directory) {
-    return std::nullopt;
-  }
-  const uid_t self = ::getuid();
-  while (const auto *entry = ::readdir(directory)) {
-    const auto pid = parse_pid(entry->d_name);
-    if (!pid) {
-      continue;
-    }
-    struct stat pid_attributes {};
-    const auto pid_directory = "/proc/" + std::to_string(*pid);
-    if (::lstat(pid_directory.c_str(), &pid_attributes) != 0 ||
-        !S_ISDIR(pid_attributes.st_mode) || pid_attributes.st_uid != self) {
-      // A PID that disappeared during enumeration is gone, not missing. Other
-      // users' processes cannot be games this helper is allowed to stop.
-      continue;
-    }
-    const auto parent = read_proc_stat(*pid);
-    if (!parent) {
-      result.complete = false;
-      continue;
-    }
-    process_info info;
-    info.pid = *pid;
-    info.parent_pid = parent->parent_pid;
-    info.start_time_ticks = parent->start_time_ticks;
-    info.executable = read_link("/proc/" + std::to_string(*pid) + "/exe");
-    info.cwd = read_link("/proc/" + std::to_string(*pid) + "/cwd");
-    info.command_line = read_command_line(*pid);
-    result.processes.emplace(*pid, std::move(info));
-  }
-  ::closedir(directory);
-#elif defined(_WIN32)
-  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) {
-    return std::nullopt;
-  }
-  PROCESSENTRY32W entry {};
-  entry.dwSize = sizeof(entry);
-  if (!Process32FirstW(snapshot, &entry)) {
-    CloseHandle(snapshot);
-    return std::nullopt;
-  }
-  do {
-    if (entry.th32ProcessID == 0) {
-      continue;
-    }
-    auto info = read_windows_process(entry);
-    if (info) {
-      result.processes.emplace(info->pid, std::move(*info));
-    }
-  } while (Process32NextW(snapshot, &entry));
-  CloseHandle(snapshot);
-#else
   // Keep the provider usable on unsupported platforms. No fabricated process
   // is ever returned.
-#endif
   return result;
 }
 

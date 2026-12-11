@@ -42,11 +42,7 @@ namespace config {
       }
     }
     if (normalized == "automatic") {
-#ifdef __APPLE__
       return automatic;
-#else
-      return exclusive;
-#endif
     }
     return std::nullopt;
   }

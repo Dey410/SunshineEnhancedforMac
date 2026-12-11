@@ -15,9 +15,6 @@ endif()
 include(${CMAKE_MODULE_PATH}/compile_definitions/unix.cmake)
 include(${CMAKE_MODULE_PATH}/compile_definitions/macos.cmake)
 
-file(GLOB NVENC_SOURCES CONFIGURE_DEPENDS "src/nvenc/*.cpp" "src/nvenc/*.h")
-list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
-
 set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/src/Input.h"
         "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/src/Rtsp.h"
@@ -84,10 +81,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/httpcommon.h"
         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_http_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/confighttp_playnite.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_steam.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_lutris.cpp"
-        "${CMAKE_SOURCE_DIR}/src/confighttp_rtss.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.h"
         "${CMAKE_SOURCE_DIR}/src/webrtc_stream.cpp"
         "${CMAKE_SOURCE_DIR}/src/webrtc_stream.h"
@@ -119,7 +114,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/audio_context.h"
         "${CMAKE_SOURCE_DIR}/src/audio_display_transition.h"
         "${CMAKE_SOURCE_DIR}/src/config_display_transition.h"
-        "${CMAKE_SOURCE_DIR}/src/audio_role_control.h"
         "${CMAKE_SOURCE_DIR}/src/webrtc_capture_owner.h"
         "${CMAKE_SOURCE_DIR}/src/platform/audio.h"
         "${CMAKE_SOURCE_DIR}/src/audio.h"
@@ -158,7 +152,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/config_lutris.h"
         "${CMAKE_SOURCE_DIR}/src/app_framegen_config.cpp"
         "${CMAKE_SOURCE_DIR}/src/app_framegen_config.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/smooth_motion_policy.h"
         "${CMAKE_SOURCE_DIR}/src/deferred_action.h"
         "${CMAKE_SOURCE_DIR}/src/paused_app_monitor.h"
         "${CMAKE_SOURCE_DIR}/src/process_catalog.cpp"
@@ -259,8 +252,6 @@ include_directories(
         ${OPENSSL_INCLUDE_DIR}
         ${Boost_INCLUDE_DIRS}  # has to be the last, or we get runtime error on macOS ffmpeg encoder
 )
-
-include_directories(BEFORE SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nv-codec-headers/include")
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${MINIUPNP_LIBRARIES}

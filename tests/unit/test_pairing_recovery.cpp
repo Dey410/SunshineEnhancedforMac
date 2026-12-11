@@ -18,15 +18,11 @@
 #include <src/state_storage_policy.h>
 #include <sstream>
 
-#ifdef _WIN32
-  #include <Windows.h>
-#else
-  #include <csignal>
-  #include <sys/resource.h>
-  #include <sys/stat.h>
-  #include <sys/wait.h>
-  #include <unistd.h>
-#endif
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace {
   namespace fs = std::filesystem;
@@ -199,10 +195,8 @@ TEST_F(PairingRecovery, ExplicitSurvivorPreservesItsWholeRecordAndAllUnrelatedSt
   EXPECT_EQ(read(input), primary);
   EXPECT_EQ(read(input.string() + ".bak"), backup);
   EXPECT_TRUE(json::parse(read(output / "recovery.json"))["complete"]);
-#ifndef _WIN32
   EXPECT_EQ(fs::status(output).permissions() & fs::perms::all, fs::perms::owner_all);
   EXPECT_EQ(fs::status(output / "primary.original.json").permissions() & fs::perms::all, fs::perms::owner_read | fs::perms::owner_write);
-#endif
 }
 
 TEST_F(PairingRecovery, NativeRevokedMasksPreventPermissiveSelection) {
@@ -426,11 +420,9 @@ TEST_F(PairingRecovery, ExistingOutputAndLinksCannotOverwriteOriginalSnapshots) 
   write(output / "sentinel", "preserve");
   EXPECT_EQ(prepare({first_uuid}), 2);
   EXPECT_EQ(read(output / "sentinel"), "preserve");
-#ifndef _WIN32
   const auto link = directory / "link.json";
   fs::create_symlink(input, link);
   EXPECT_EQ(invoke({"inspect", link.string()}), 2);
-#endif
 }
 
 TEST_F(PairingRecovery, InvalidCertificatesAndDuplicateKeysFailWithoutEchoingSecrets) {
@@ -658,7 +650,6 @@ TEST_F(PairingRecovery, RealInputErrorsNeverCreateCandidateOrChangeOriginals) {
   EXPECT_EQ(invoke({"inspect", (directory / "missing.json").string()}), 2);
   EXPECT_EQ(invoke({"inspect", directory.string()}), 2);
   EXPECT_FALSE(fs::exists(output));
-#ifndef _WIN32
   const auto fifo = directory / "fifo.json";
   ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
   EXPECT_EQ(invoke({"inspect", fifo.string()}), 2);
@@ -668,12 +659,10 @@ TEST_F(PairingRecovery, RealInputErrorsNeverCreateCandidateOrChangeOriginals) {
   EXPECT_FALSE(fs::exists(output));
   fs::remove(input.string() + ".bak");
   write(input.string() + ".bak", backup);
-#endif
   EXPECT_EQ(read(input), original);
   EXPECT_EQ(read(input.string() + ".bak"), backup);
 }
 
-#ifndef _WIN32
 TEST_F(PairingRecovery, RealPartialWriteFailureLeavesOriginalsAndNoCompleteManifest) {
   const auto original = read(input);
   const std::string backup(original.size() * 2, 'B');
@@ -707,7 +696,6 @@ TEST_F(PairingRecovery, RealPartialWriteFailureLeavesOriginalsAndNoCompleteManif
   EXPECT_FALSE(fs::exists(output / "sunshine_state.reconciled.json"));
   EXPECT_FALSE(fs::exists(output / "recovery.json"));
 }
-#endif
 
 class AuxiliaryRecovery: public PairingRecovery {
 protected:
@@ -937,7 +925,6 @@ TEST_F(AuxiliaryRecovery, RejectsUnknownRepeatedAndMissingOptions) {
   }
 }
 
-#ifndef _WIN32
 TEST_F(AuxiliaryRecovery, RejectsSymlinksAndCreatesPrivateOutput) {
   const auto primary = read(input);
   fs::rename(input, directory / "saved-input");
@@ -954,7 +941,6 @@ TEST_F(AuxiliaryRecovery, RejectsSymlinksAndCreatesPrivateOutput) {
     EXPECT_EQ(information.st_mode & 0777, 0600);
   }
 }
-#endif
 
 TEST_F(AuxiliaryRecovery, OversizeZeroFilesCannotBypassInputBound) {
   write(input, std::string(16 * 1024 * 1024 + 1, '\0'));
@@ -962,7 +948,6 @@ TEST_F(AuxiliaryRecovery, OversizeZeroFilesCannotBypassInputBound) {
   EXPECT_FALSE(fs::exists(output));
 }
 
-#ifndef _WIN32
 TEST_F(AuxiliaryRecovery, PartialWriteCannotProduceCompleteResetManifest) {
   const auto inspected = auxiliary_token();
   const auto primary = read(input), backup = read(input.string() + ".bak");
@@ -985,7 +970,6 @@ TEST_F(AuxiliaryRecovery, PartialWriteCannotProduceCompleteResetManifest) {
   EXPECT_FALSE(fs::exists(output / "recovery.json"));
   EXPECT_FALSE(fs::exists(output / "vibeshine_state.reset.json"));
 }
-#endif
 
 TEST_F(AuxiliaryRecovery, Utf8DispatcherPreservesUnicodeInputAndOutputPaths) {
   const auto unicode = directory / std::filesystem::path(u8"caf\u00e9 \u6d4b\u8bd5 \U0001f4c1");
@@ -1016,36 +1000,3 @@ TEST_F(AuxiliaryRecovery, NativeBoundaryLeavesUnrelatedCliAlone) {
   EXPECT_TRUE(stderr_stream.str().empty());
 }
 
-#ifdef _WIN32
-TEST_F(AuxiliaryRecovery, WindowsWideCommandLinePreservesCp1252AndNonAcpPaths) {
-  for (const std::wstring name : {L"caf\u00e9 \u20ac", L"\u6d4b\u8bd5 \U0001f4c1"}) {
-    const auto unicode = directory / name;
-    ASSERT_TRUE(fs::create_directory(unicode));
-    input = unicode / L"vibeshine_state.json";
-    output = unicode / (L"output " + name);
-    write(input, std::string(32, '\0'));
-    auto backup = input;
-    backup += L".bak";
-    write(backup, std::string(16, '\0'));
-    const auto prefix = L"\"C:\\Program Files\\Sunshine\\sunshine.exe\" --auxiliary-recovery ";
-    const auto inspect_command = prefix + std::wstring(L"inspect \"") + input.wstring() + L"\"";
-    stdout_stream.str({});
-    stderr_stream.str({});
-    ASSERT_EQ(pairing_recovery::dispatch_windows_command_line(inspect_command.c_str(), stdout_stream, stderr_stream), 0) << stderr_stream.str();
-    const std::string token = json::parse(stdout_stream.str()).at("snapshot_token");
-    const auto prepare_command = prefix + std::wstring(L"prepare-reset \"") + input.wstring() + L"\" --expect-snapshot " +
-                                 std::wstring(token.begin(), token.end()) + L" --accept-token-and-metadata-loss --confirm-separate-auxiliary-state --output \"" + output.wstring() + L"\"";
-    ASSERT_EQ(pairing_recovery::dispatch_windows_command_line(prepare_command.c_str(), stdout_stream, stderr_stream), 0) << stderr_stream.str();
-    EXPECT_TRUE(fs::exists(output / "recovery.json"));
-    EXPECT_EQ(read(input), std::string(32, '\0'));
-    EXPECT_EQ(read(backup), std::string(16, '\0'));
-  }
-}
-
-TEST_F(AuxiliaryRecovery, WindowsWideConversionRejectsInvalidUtf16WithoutOutput) {
-  const auto command = std::wstring(L"sunshine --auxiliary-recovery inspect \"") + wchar_t(0xD800) + L"\"";
-  EXPECT_EQ(pairing_recovery::dispatch_windows_command_line(command.c_str(), stdout_stream, stderr_stream), 2);
-  EXPECT_NE(stderr_stream.str().find("invalid Unicode"), std::string::npos);
-  EXPECT_FALSE(fs::exists(output));
-}
-#endif
