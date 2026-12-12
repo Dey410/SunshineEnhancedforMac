@@ -7,6 +7,7 @@ final class ServiceStub: @unchecked Sendable {
   struct Request {
     var method: String
     var path: String
+    var query: String?
     var body: Data
   }
 
@@ -36,7 +37,7 @@ final class ServiceStub: @unchecked Sendable {
     let method = request.httpMethod ?? "GET"
     let path = request.url?.path ?? ""
     return lock.withLock {
-      recorded.append(Request(method: method, path: path, body: body))
+      recorded.append(Request(method: method, path: path, query: request.url?.query(), body: body))
       return replies["\(method) \(path)"] ?? replies[path] ?? .init(status: 404, body: "{}")
     }
   }

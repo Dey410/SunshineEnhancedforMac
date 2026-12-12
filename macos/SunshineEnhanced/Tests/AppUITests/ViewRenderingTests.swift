@@ -83,6 +83,53 @@ import Testing
     try render(MainWindowView(model: model), width: 960, height: 680, name: "window-streaming")
   }
 
+  @Test func hostReadinessAndCompactLayout() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("/api/config", #"{"status":true,"address_family":"both","hevc_mode":0,"sunshine_name":"Mac mini M4 – Living Room"}"#)
+    stub.set("/api/history/sessions/active", """
+      {"sessions":[{"uuid":"s1","client_name":"iPad Pro 11-inch (M4)","app_name":"Desktop","width":2752,"height":2064,
+      "target_fps":120,"codec":"HEVC","uptime_seconds":2520,"actual_fps":119.6,"actual_bitrate_kbps":48211,
+      "encode_latency_ms":4.2,"frame_interval_jitter_ms":8.5,"client_reported_losses":12,
+      "connection_path":"beyond_network","layout":"exclusive","display_scale":200,
+      "client_address":"2001:db8:1111:2222:3333:4444:5555:6666","mic_active":true}]}
+      """)
+    let model = await supervised(stub)
+    await model.refreshLogs()
+    #expect(DoctorSummary.complete(model))
+    #expect(DoctorSummary.desktopAppPresent(in: model))
+    try render(HomeView(model: model), width: 820, height: 560, name: "compact-active")
+    try render(HomeView(model: model).environment(\.colorScheme, .dark), width: 1024, height: 720, name: "active-dark")
+    stub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
+    stub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false}"#)
+    stub.set("/api/clients/list", #"{"named_certs":[]}"#)
+    stub.set("/api/apps", #"{"apps":[]}"#)
+    await model.refresh(full: true)
+    #expect(model.appsLoaded)
+    #expect(!DoctorSummary.desktopAppPresent(in: model))
+    #expect(DoctorSummary.totalProblems(for: model) == 1)
+    stub.set("/api/macos/permissions", #"{"screen_recording":"denied","accessibility":"denied","system_audio":"system_managed","local_network":"denied"}"#)
+    await model.refresh(full: true)
+    #expect(model.permissions.hasActionableIssue)
+    try render(HomeView(model: model), width: 820, height: 560, name: "compact-denied")
+    try render(DiagnosticsView(model: model), width: 920, height: 720, name: "doctor-issues")
+    stub.set("/api/apps", status: 503, "{}")
+    await model.refresh(full: true)
+    #expect(!model.appsLoaded)
+    #expect(!DoctorSummary.complete(model))
+    model.apply(.stopped)
+    #expect(!model.hostLoaded && !model.logsLoaded)
+  }
+
+  @Test func cumulativeLossesStopWarningWhenStable() {
+    func point(_ seconds: Double, _ losses: Int) -> SessionSample {
+      SessionSample(timestamp: Date(timeIntervalSince1970: seconds), actualFps: 120,
+                    actualBitrateKbps: 48000, clientReportedLosses: losses)
+    }
+    #expect(StreamHealth.recentLosses(in: [point(0, 0), point(2, 4), point(12, 4)]) == 0)
+    #expect(StreamHealth.recentLosses(in: [point(0, 0), point(2, 4), point(12, 7)]) == 3)
+    #expect(StreamHealth.recentLosses(in: [point(0, 4), point(2, 0)]) == 0)
+  }
+
   @Test func twoStreams() async throws {
     let stub = ServiceStub.typical()
     stub.set("/api/history/sessions/active", """
@@ -104,7 +151,7 @@ import Testing
     let model = await supervised(stub)
     #expect(model.isPausedSession)
     try renderAll(model, name: "paused-denied")
-    try render(AppsView(model: model), width: 920, height: 680, name: "apps-localnet-denied")
+    try render(DisplaysView(model: model), width: 820, height: 620, name: "displays-localnet-denied")
   }
 
   @Test func runningWithNothingYet() async throws {
@@ -116,6 +163,59 @@ import Testing
     let model = await supervised(stub)
     #expect(model.streams.isEmpty && model.recent.isEmpty)
     try renderAll(model, name: "idle")
+  }
+
+  @Test func homeDevicePanelAlwaysShowsTheSelectedDevice() async throws {
+    let clients = (1...6).map { PairedClient(uuid: "u\($0)", name: "iPad \($0)") }
+    #expect(DevicesPanel.shown(of: clients, selected: clients[1]).map(\.uuid) == ["u1", "u2", "u3", "u4"])
+    #expect(DevicesPanel.shown(of: clients, selected: clients[5]).map(\.uuid) == ["u1", "u2", "u3", "u6"])
+    #expect(DevicesPanel.shown(of: [], selected: nil).isEmpty)
+
+    let stub = ServiceStub.typical()
+    stub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
+    stub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false}"#)
+    let list = (1...6).map {
+      #"{"name":"iPad \#($0)","uuid":"u\#($0)","perm":119480064,"enabled":true,"virtual_display_layout":"\#($0 == 6 ? "exclusive" : "")"}"#
+    }
+    stub.set("/api/clients/list", #"{"named_certs":[\#(list.joined(separator: ","))]}"#)
+    let model = await supervised(stub)
+    try render(HomeView(model: model), width: 1024, height: 680, name: "home-many-devices")
+    model.selectedDeviceID = "u6"
+    try render(HomeView(model: model), width: 1024, height: 680, name: "home-device-replaces-main")
+  }
+
+  @Test func menuBarPanelListsTheDevicesSeenLast() {
+    let clients = [100.0, nil, 400, 200, 300].enumerated().map { index, seen in
+      PairedClient(uuid: "u\(index)", name: "iPad \(index)", lastSeen: seen.map { Date(timeIntervalSince1970: $0) })
+    }
+    #expect(PanelDevices.shown(of: clients).map(\.uuid) == ["u2", "u4", "u3"])
+    #expect(PanelDevices.shown(of: Array(clients.prefix(2))).map(\.uuid) == ["u0", "u1"])
+  }
+
+  /// Home and the menu bar panel must not say a Mac is ready that can't stream.
+  @Test func readinessNamesWhatIsMissing() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
+    stub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false}"#)
+    let model = await supervised(stub)
+    #expect(model.readiness.tone == .running && model.readiness.text != model.summary.short)
+    #expect(!AttentionItem.all(in: model) { _ in }.contains { $0.id == "screen" })
+
+    stub.set("/api/macos/permissions", #"{"screen_recording":"denied","accessibility":"granted","system_audio":"system_managed","local_network":"granted"}"#)
+    await model.refresh(full: true)
+    #expect(model.summary.tone == .running && model.readiness.tone == .busy)
+    #expect(AttentionItem.all(in: model) { _ in }.contains { $0.id == "screen" && !$0.unknown })
+
+    model.apply(.stopped)
+    #expect(model.readiness.tone == .stopped && AttentionItem.all(in: model) { _ in }.isEmpty)
+  }
+
+  @Test func stageFollowsTheSessionsLayout() {
+    #expect(ArrangementDiagram.Mode.of(layout: "exclusive", appName: "Desktop") == .replace)
+    #expect(ArrangementDiagram.Mode.of(layout: "extended", appName: "Desktop · Replace") == .extend)
+    #expect(ArrangementDiagram.Mode.of(appName: "Desktop · Replace") == .replace)
+    #expect(ArrangementDiagram.Mode.of(appName: "桌面 · 替换主屏") == .replace)
+    #expect(ArrangementDiagram.Mode.of(appName: "Desktop") == .extend)
   }
 
   @Test(arguments: [
@@ -141,11 +241,12 @@ import Testing
     stub.set("/api/clients/list", """
       {"named_certs":[
         {"name":"iPad Pro 11\\"","uuid":"u1","connected":true,"perm":119480064,"virtual_display_layout":"extended"},
-        {"name":"Guest iPad","uuid":"u2","connected":false,"perm":50331648,"virtual_display_layout":""}
+        {"name":"Guest iPad","uuid":"u2","connected":false,"perm":50331648,"virtual_display_layout":"","display_mode":"2400x1600x100"}
       ]}
       """)
     let model = await supervised(stub)
     await model.refreshLogs()
+    try render(DisplaysView(model: model), width: 920, height: 680, name: "displays-locked")
     try render(AppsView(model: model), width: 920, height: 680, name: "apps-modes")
     try render(DevicesView(model: model), width: 920, height: 740, name: "devices-connected")
     model.selectedDeviceID = "u2"
@@ -174,9 +275,9 @@ import Testing
     let loginItem = LoginItem(plistName: "io.github.Dey410.sunshine-enhanced.tests.plist", role: .normal) {}
     #expect(!loginItem.isEnabled && !loginItem.needsApproval && loginItem.error == nil)
 
-    try render(SettingsView(model: model, loginItem: loginItem), width: 560, height: 540, name: "settings-window",
+    try render(SettingsView(model: model, loginItem: loginItem), width: 560, height: 680, name: "settings-window",
                expectNoVerticalScroller: true)
-    try render(GeneralSettings(model: model, loginItem: loginItem), width: 560, height: 480, name: "settings-general",
+    try render(GeneralSettings(model: model, loginItem: loginItem), width: 560, height: 620, name: "settings-general",
                expectNoVerticalScroller: true)
     try render(DisplaySettings(model: model), width: 560, height: 700, name: "settings-display",
                expectNoVerticalScroller: true)
@@ -198,7 +299,7 @@ import Testing
     try render(HomeView(model: model, loginItem: loginItem), width: 920, height: 740, name: "home-login-refused")
     try render(MainWindowView(model: model, loginItem: loginItem), width: 960, height: 740,
                name: "window-login-refused")
-    try render(GeneralSettings(model: model, loginItem: loginItem), width: 560, height: 440, name: "settings-general-refused")
+    try render(GeneralSettings(model: model, loginItem: loginItem), width: 560, height: 680, name: "settings-general-refused")
   }
 
   @Test func streamEndsWhileHomeViewIsDisplayed() async throws {
@@ -215,7 +316,7 @@ import Testing
     try await Task.sleep(for: .milliseconds(50))
 
     // Ending the active stream clears model.streams while HomeView is live; SwiftUI must not
-    // crash if ActiveStreamHeroCard re-evaluates before HomeView tears it down.
+    // crash if StreamConsole re-evaluates before HomeView tears it down.
     stub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
     stub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false,"appName":""}"#)
     await model.refresh(full: false)
@@ -254,6 +355,8 @@ import Testing
     await model.refreshLogs()
 
     try render(AppsView(model: model), width: 920, height: 640, name: "apps-library")
+    try render(DisplaysView(model: model), width: 1024, height: 680, name: "displays")
+    try render(HomeView(model: model), width: 1024, height: 720, name: "dashboard")
 
     model.selectedDiagnosticsTab = .doctor
     try render(DiagnosticsView(model: model), width: 920, height: 680, name: "tools-doctor")
@@ -336,7 +439,31 @@ import Testing
     try render(TouchPencilTestWindow(), width: 560, height: 420, name: "touch-pencil-window")
     try render(LatencyClockWindow(), width: 560, height: 290, name: "latency-clock-window")
     try render(FramePacingTestWindow(), width: 560, height: 280, name: "frame-pacing-window")
-    try render(AppEditorSheet(model: model, target: editTarget), width: 480, height: 560, name: "app-editor-create")
+    try render(AppEditorSheet(model: model, target: editTarget), width: 500, height: 600, name: "app-editor-create")
+    try render(GlobalPrepCommandsSheet(model: model), width: 500, height: 420, name: "global-prep-commands")
+    var device = try #require(model.clients.first)
+    try render(DeviceCommandsSheet(model: model, client: device), width: 500, height: 520, name: "device-commands")
+    stub.set("/api/apps", """
+      {"apps":[{"name":"Desktop (Auto)","uuid":"A","virtual-display-layout":"automatic","allow-client-commands":false},
+               {"name":"Desktop (Extend)","uuid":"B","virtual-display-layout":"extended","allow-client-commands":false}]}
+      """)
+    await model.refresh(full: true)
+    #expect(model.appsSkippingDeviceCommands.count == 2)
+    device.doCmds = [ClientCommandEntry(cmd: ShortcutCommand.command(for: "Lights Off"))]
+    try render(DeviceCommandsSheet(model: model, client: device, initialShortcuts: ["Lights Off"]),
+               width: 500, height: 560, name: "device-commands-skipped")
+    let page = try #require(await model.sessionHistory(offset: 0, limit: HistoryPages.size, device: nil))
+    try render(SessionHistoryView(model: model, initialPages: HistoryPages(firstPage: page)), width: 920, height: 620,
+               name: "tools-history")
+    let ended = try #require(page.first { $0.endTime != nil })
+    try render(SessionHistoryView(model: model, initialPages: HistoryPages(firstPage: page), initialSession: ended),
+               width: 820, height: 508, name: "tools-history-stream")
+    let samples = (0..<600).map {
+      SessionSample(timestamp: ended.startTime.addingTimeInterval(Double($0) * 2), actualFps: 60, actualBitrateKbps: 8000,
+                    encodeLatencyMs: $0 % 200 == 7 ? 40 : 8)
+    }
+    try render(StreamDetailPane(model: model, session: ended, initialDetail: SessionDetail(summary: ended, samples: samples)),
+               width: 520, height: 620, name: "tools-history-stream-samples")
     try render(OnboardingSheet(model: model, initialStep: 1), width: 540, height: 420, name: "onboarding-audio-update")
   }
 
@@ -366,15 +493,15 @@ import Testing
       return (minSize, maxSize, fitting, windowSize, scrollCount)
     }
 
-    // 1. Streaming state (1 active stream + LiveTuning + QuickActionTiles)
+    // 1. Streaming state (one expanded stream). The header and the menu rows alone take about 170.
     let streamingModel = await supervised(.typical())
     let streamController = NSHostingController(rootView: MenuBarPanel(model: streamingModel, opener: opener))
     let stream = try snapshotController(streamController, name: "popover-streaming")
-    #expect(stream.min.height > 400 && stream.fitting.height > 400 && stream.windowSize.height > 400,
+    #expect(stream.min.height > 300 && stream.fitting.height > 300 && stream.windowSize.height > 300,
             "Streaming MenuBarPanel collapsed: \(stream)")
     #expect(stream.scrollViews == 0, "Single-stream MenuBarPanel should hug without a ScrollView")
 
-    // 2. Idle state (status box + QuickActionTiles)
+    // 2. Idle state (paired devices + switches)
     let idleStub = ServiceStub.typical()
     idleStub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
     idleStub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false,"appName":""}"#)
@@ -385,16 +512,18 @@ import Testing
             "Idle MenuBarPanel unexpected size: \(idle)")
     #expect(idle.scrollViews == 0, "Idle MenuBarPanel should hug without a ScrollView")
 
-    // 3. Overflow state (2 streams + pairing + restart banner -> capped at 440 body + header/footer)
-    let twoStub = ServiceStub.typical()
-    twoStub.set("/api/history/sessions/active", """
+    // 3. Overflow state (4 streams + pairing + restart banner -> capped at 440 body + header/footer)
+    let overflowStub = ServiceStub.typical()
+    overflowStub.set("/api/history/sessions/active", """
       {"sessions":[{"uuid":"s1","client_name":"iPad Pro","app_name":"Desktop","width":2752,"height":2064,
       "target_fps":120,"codec":"HEVC","uptime_seconds":2520,"actual_fps":119.6,"actual_bitrate_kbps":48211},
       {"uuid":"s2","client_name":"iPad Air","app_name":"Desktop · Replace","width":2360,"height":1640,"target_fps":60,"codec":"H264",
-      "uptime_seconds":30,"actual_fps":59.8,"actual_bitrate_kbps":24000}]}
+      "uptime_seconds":30,"actual_fps":59.8,"actual_bitrate_kbps":24000},
+      {"uuid":"s3","client_name":"iPad mini","app_name":"Desktop","uptime_seconds":30,"actual_fps":60,"actual_bitrate_kbps":20000},
+      {"uuid":"s4","client_name":"iPhone","app_name":"Desktop","uptime_seconds":30,"actual_fps":60,"actual_bitrate_kbps":20000}]}
       """)
-    twoStub.set("PATCH /api/config", #"{"status":true,"appliedNow":false,"deferred":false,"restartRequired":true}"#)
-    let overflowModel = await supervised(twoStub)
+    overflowStub.set("PATCH /api/config", #"{"status":true,"appliedNow":false,"deferred":false,"restartRequired":true}"#)
+    let overflowModel = await supervised(overflowStub)
     overflowModel.handle(ServiceEvent(kind: .pinRequired, name: ""))
     await overflowModel.setUSBWiredStreaming(false)
     let overflowController = NSHostingController(rootView: MenuBarPanel(model: overflowModel, opener: opener))
@@ -425,7 +554,10 @@ import Testing
     await Task.yield()
     dynamicController.view.layoutSubtreeIfNeeded()
     let afterHeight = dynamicController.view.fittingSize.height
-    #expect(afterHeight > beforeHeight + 120, "Dynamic idle->streaming height should grow: before=\(beforeHeight), after=\(afterHeight)")
+    let reopened = NSHostingController(rootView: MenuBarPanel(model: dynamicModel, opener: opener))
+    let reopenedHeight = reopened.sizeThatFits(in: CGSize(width: 336, height: CGFloat.greatestFiniteMagnitude)).height
+    #expect(afterHeight != beforeHeight && abs(afterHeight - reopenedHeight) <= 1,
+            "Dynamic idle->streaming height should follow: before=\(beforeHeight), after=\(afterHeight), reopened=\(reopenedHeight)")
     dynamicWindow.close()
   }
 }

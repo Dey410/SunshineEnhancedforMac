@@ -18,7 +18,7 @@ struct SunshineEnhancedApp: App {
       MainWindowView(model: delegate.model, loginItem: delegate.loginItem)
         .countsAsWindow(.main, in: delegate.windows)
     }
-    .defaultSize(width: 960, height: 680)
+    .defaultSize(width: 1024, height: 720)
     .defaultLaunchBehavior(.suppressed)
     .restorationBehavior(.disabled)
     .commands {
@@ -41,12 +41,14 @@ struct SunshineEnhancedApp: App {
       CommandMenu(String(localized: "Navigate")) {
         Button("Home") { delegate.model.selectedPage = .home }
           .keyboardShortcut("1", modifiers: .command)
-        Button("Apps") { delegate.model.selectedPage = .apps }
+        Button("Displays") { delegate.model.selectedPage = .displays }
           .keyboardShortcut("2", modifiers: .command)
-        Button("Devices") { delegate.model.selectedPage = .devices }
+        Button("Apps") { delegate.model.selectedPage = .apps }
           .keyboardShortcut("3", modifiers: .command)
-        Button("Tools") { delegate.model.selectedPage = .logs }
+        Button("Devices") { delegate.model.selectedPage = .devices }
           .keyboardShortcut("4", modifiers: .command)
+        Button("Tools") { delegate.model.selectedPage = .logs }
+          .keyboardShortcut("5", modifiers: .command)
       }
       CommandGroup(after: .help) {
         Button("Setup Guide…") {

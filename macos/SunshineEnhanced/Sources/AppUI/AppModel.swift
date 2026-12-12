@@ -11,7 +11,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
 /// Sub-sections under the Tools page.
 public enum DiagnosticsTab: String, CaseIterable, Identifiable, Sendable {
-  case doctor, toolbox, logs
+  case doctor, toolbox, history, logs
 
   public var id: String { rawValue }
 }
@@ -39,7 +39,11 @@ public final class AppModel {
   }
 
   /// Where the service is.
-  public private(set) var phase: ServicePhase
+  public private(set) var phase: ServicePhase {
+    didSet { updateIdleSleep() }
+  }
+  /// Whether this Mac stays awake when idle while the service is on, so devices can connect.
+  public private(set) var keepsMacAwake: Bool
   /// Where its API answers, while it runs.
   public private(set) var endpoint: APIEndpoint?
   /// Live session summary (includes paused virtual display detection).
@@ -64,6 +68,11 @@ public final class AppModel {
   public private(set) var clients: [PairedClient] = []
   /// Configured apps from `apps.json`.
   public private(set) var apps: [AppEntry] = []
+  private(set) var appsLoaded = false
+  private(set) var logsLoaded = false
+  private(set) var hostLoaded = false
+  private(set) var hostRefreshFailed = false
+  private(set) var loadingHost = false
   /// Physical monitors and saved remote virtual display placements.
   public private(set) var displayLayout = ClientDisplayLayoutSnapshot()
   /// macOS privacy permission states as reported by the service.
@@ -115,16 +124,19 @@ public final class AppModel {
   @ObservationIgnored public var onPairingCleared: (@MainActor () -> Void)?
   /// Called when a stream countdown timer expires, to post a system notification.
   @ObservationIgnored public var onStreamTimerExpired: (@MainActor (_ disconnected: Bool) -> Void)?
+  /// Called when a device starts streaming and when the last one stops, to post a notification.
+  @ObservationIgnored public var onStreamActivity: (@MainActor (StreamNotice) -> Void)?
   /// Whether first-launch auto-presentation of the Setup Guide is allowed (disabled automatically under XCTest unless overridden).
   @ObservationIgnored public var autoPresentOnboardingEnabled: Bool
-  /// UserDefaults store used to remember whether the Setup Guide was already shown once.
+  /// UserDefaults store for what the app itself remembers: whether the Setup Guide was already
+  /// shown once, and whether to keep the Mac awake.
   @ObservationIgnored private let onboardingDefaults: UserDefaults
   /// How often the windows refresh while they are open.
   @ObservationIgnored public var pollInterval: Duration = .seconds(2)
   /// How long a pairing request is shown when nothing answers it; the service gives up on it too.
   @ObservationIgnored public var pairingTimeout: Duration = .seconds(120)
 
-  /// How many recent streams Home lists.
+  /// How many recent streams a device's page lists. Home shows the latest.
   public static let recentCount = 5
   /// Maximum number of samples retained per active session (~60 s at 2 s interval).
   public static let maxTelemetrySamples = 31
@@ -144,6 +156,11 @@ public final class AppModel {
   @ObservationIgnored private var refreshing = false
   @ObservationIgnored private var pendingRefresh: Bool?
   @ObservationIgnored private var backfilledSessions: Set<String> = []
+  @ObservationIgnored private var streamActivity = StreamActivityTracker()
+  /// Holds off idle sleep until it is ended.
+  @ObservationIgnored private var awakeActivity: NSObjectProtocol?
+  /// Where the covers made in this app go.
+  @ObservationIgnored private let coversFolder: URL
 
   /// - Parameters:
   ///   - mode: How to reach the service.
@@ -151,18 +168,23 @@ public final class AppModel {
   ///   - makeClient: Makes the API client for an endpoint; tests answer requests themselves.
   ///   - readAddresses: Reads this Mac's addresses.
   ///   - readAudioDrivers: Checks installed Core Audio HAL drivers.
+  ///   - coversFolder: Where app covers are saved, or nil for `covers` beside the service's config file.
   public init(mode: Mode, computerName: String,
               makeClient: @escaping @Sendable (APIEndpoint) -> APIClient = { APIClient(endpoint: $0) },
               readAddresses: @escaping @Sendable () -> HostAddresses = HostAddresses.current,
               readAudioDrivers: @escaping @Sendable () -> AudioDriverStatus = { AudioDriverStatus.current() },
               onboardingDefaults: UserDefaults = .standard,
-              autoPresentOnboardingEnabled: Bool? = nil) {
+              autoPresentOnboardingEnabled: Bool? = nil,
+              coversFolder: URL? = nil) {
     self.mode = mode
     self.computerName = computerName
     self.makeClient = makeClient
     self.readAddresses = readAddresses
     self.readAudioDrivers = readAudioDrivers
     self.onboardingDefaults = onboardingDefaults
+    keepsMacAwake = onboardingDefaults.bool(forKey: Self.keepsMacAwakeKey)
+    self.coversFolder = coversFolder ?? AppLanguage.serviceConfigFile(environment: ProcessInfo.processInfo.environment)
+      .deletingLastPathComponent().appending(path: "covers")
     let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
       || NSClassFromString("XCTestCase") != nil
     self.autoPresentOnboardingEnabled = autoPresentOnboardingEnabled ?? !isTesting
@@ -230,6 +252,39 @@ public final class AppModel {
   public func openDiagnostics(_ tab: DiagnosticsTab) {
     selectedDiagnosticsTab = tab
     selectedPage = .logs
+  }
+
+  /// The paired device the stream history is narrowed to, or nil for all of them.
+  public var historyDeviceID: String?
+
+  /// Open the stream history, optionally for one paired device.
+  public func openHistory(device: PairedClient? = nil) {
+    historyDeviceID = device?.uuid
+    openDiagnostics(.history)
+  }
+
+  static let keepsMacAwakeKey = "keepsMacAwake"
+
+  /// Whether idle sleep is held off right now.
+  var holdsOffIdleSleep: Bool { awakeActivity != nil }
+
+  /// Keep this Mac awake while the service is on, or let it sleep as its Energy settings say.
+  public func setKeepsMacAwake(_ enabled: Bool) {
+    keepsMacAwake = enabled
+    onboardingDefaults.set(enabled, forKey: Self.keepsMacAwakeKey)
+    updateIdleSleep()
+  }
+
+  /// With the service off nothing can connect, so the Mac may sleep.
+  private func updateIdleSleep() {
+    let hold = keepsMacAwake && phase.isOn
+    if hold, awakeActivity == nil {
+      awakeActivity = ProcessInfo.processInfo.beginActivity(
+        options: .idleSystemSleepDisabled, reason: "Sunshine Enhanced is keeping this Mac reachable for devices")
+    } else if !hold, let activity = awakeActivity {
+      ProcessInfo.processInfo.endActivity(activity)
+      awakeActivity = nil
+    }
   }
 
   public static let hasShownOnboardingKey = "hasShownOnboarding"
@@ -436,15 +491,19 @@ public final class AppModel {
       return
     }
     refreshing = true
+    loadingHost = full && !hostLoaded
     defer {
+      loadingHost = false
       refreshing = false
       if let again = pendingRefresh {
         pendingRefresh = nil
         Task { await refresh(full: again) }
       }
     }
+    var reachedService = false
     do {
       let streams = try await client.activeSessions()
+      reachedService = true
       let status = (try? await client.sessionStatus()) ?? SessionStatus(activeSessions: streams.count)
       guard client === self.client else {
         return
@@ -465,8 +524,8 @@ public final class AppModel {
         let recent = try await client.recentSessions(limit: Self.recentCount + 1)
         let clients = try await client.pairedClients()
         let config = try await client.config()
-        let apps = (try? await client.apps()) ?? self.apps
-        let perms = (try? await client.macosPermissions()) ?? self.permissions
+        let apps = try? await client.apps()
+        let perms = try? await client.macosPermissions()
         let layout = (try? await client.clientDisplayLayout()) ?? self.displayLayout
         let info = (try? await client.hostInfo()) ?? self.hostInfo
         let addresses = await Task.detached { [readAddresses] in readAddresses() }.value
@@ -480,8 +539,11 @@ public final class AppModel {
           selectedDeviceID = clients.first?.id
         }
         self.config = config
-        self.apps = apps
-        self.permissions = perms
+        self.appsLoaded = apps != nil
+        if let apps { self.apps = apps }
+        self.hostLoaded = true
+        self.hostRefreshFailed = perms == nil
+        if let perms { self.permissions = perms }
         self.displayLayout = layout
         self.hostInfo = info
         self.addresses = addresses
@@ -496,9 +558,13 @@ public final class AppModel {
         phase = .running
       }
     } catch {
-      // A supervised service that doesn't answer is restarting or shutting down; its state says so.
+      // Keep the last snapshot for this service. A new service resets it in apply(_:).
+      if full, client === self.client {
+        hostRefreshFailed = true
+      }
+      // A failed history or config request does not mean the service stopped answering.
       if case .attached = mode, client === self.client {
-        phase = .unreachable
+        phase = reachedService ? .running : .unreachable
       }
     }
   }
@@ -516,9 +582,10 @@ public final class AppModel {
   /// Fetch recent log lines from `/api/logs?tail=500`.
   public func refreshLogs() async {
     guard let client else { return }
-    if let text = try? await client.logs(tail: 500), client === self.client {
-      logEntries = LogParser.parse(text)
-    }
+    let text = try? await client.logs(tail: 500)
+    guard client === self.client else { return }
+    logsLoaded = text != nil
+    if let text { logEntries = LogParser.parse(text) }
   }
 
   /// Download the sanitized ZIP diagnostics bundle from `/api/logs/export`.
@@ -535,7 +602,15 @@ public final class AppModel {
   /// Load detailed telemetry samples and metadata for a historical session.
   public func loadSessionDetail(uuid: String) async -> SessionDetail? {
     guard let client else { return nil }
-    return try? await client.sessionDetail(uuid: uuid)
+    return try? await client.sessionDetail(uuid: uuid, full: true)
+  }
+
+  /// One page of the stream history, the latest to end first.
+  /// - Returns: The page, or nil when the service didn't answer.
+  func sessionHistory(offset: Int, limit: Int, device: String?) async -> [SessionSummary]? {
+    guard let client else { return nil }
+    let page = try? await client.recentSessions(limit: limit, offset: offset, clientUUID: device)
+    return client === self.client ? page : nil
   }
 
   /// Load recent completed streams filtered to a specific paired device UUID.
@@ -639,6 +714,15 @@ public final class AppModel {
     }
   }
 
+  var hasSystemDesktop: Bool { apps.contains { $0.isSystemDesktop } }
+  var hasExtendDesktop: Bool { apps.contains { !$0.isSystemDesktop && $0.desktopMode == "extended" } }
+  var hasReplaceDesktop: Bool { apps.contains { !$0.isSystemDesktop && $0.desktopMode == "exclusive" } }
+
+  func restoreMissingBuiltInDesktops() async {
+    guard appsLoaded else { return }
+    await restoreMissingBuiltInDesktops(auto: !hasSystemDesktop, extend: !hasExtendDesktop, replace: !hasReplaceDesktop)
+  }
+
   /// Restore any missing built-in macOS Desktop entries (Auto, Extend, Replace Main).
   public func restoreMissingBuiltInDesktops(auto: Bool, extend: Bool, replace: Bool) async {
     guard let client else { return }
@@ -651,8 +735,7 @@ public final class AppModel {
         let entry = AppEntry(
           name: preferZh ? "桌面 · 扩展" : "Desktop · Extend",
           imagePath: "desktop-extend.png",
-          virtualDisplayLayout: "extended",
-          allowClientCommands: false
+          virtualDisplayLayout: "extended"
         )
         _ = try await client.saveApp(entry, index: nil)
       }
@@ -660,8 +743,7 @@ public final class AppModel {
         let entry = AppEntry(
           name: preferZh ? "桌面 · 替换主屏" : "Desktop · Replace",
           imagePath: "desktop-replace.png",
-          virtualDisplayLayout: "exclusive",
-          allowClientCommands: false
+          virtualDisplayLayout: "exclusive"
         )
         _ = try await client.saveApp(entry, index: nil)
       }
@@ -887,13 +969,22 @@ public final class AppModel {
     await saveClient(updated)
   }
 
-  private func saveClient(_ updated: PairedClient) async {
-    guard let client else { return }
+  /// Give a device's virtual display its own size and refresh rate, or nil to use those it asks for.
+  public func setClientDisplayMode(_ device: PairedClient, mode: ClientDisplayMode?) async {
+    var updated = device
+    updated.displayModeOverride = mode
+    await saveClient(updated)
+  }
+
+  @discardableResult
+  private func saveClient(_ updated: PairedClient) async -> Bool {
+    guard let client else { return false }
+    var saved = false
     do {
-      let ok = try await client.updateClient(updated)
-      if !ok {
+      saved = try await client.updateClient(updated)
+      if !saved {
         notice = String(localized: "Couldn't save changes for \(updated.name).")
-        return
+        return false
       }
       if let idx = clients.firstIndex(where: { $0.uuid == updated.uuid }) {
         clients[idx] = updated
@@ -902,6 +993,7 @@ public final class AppModel {
       notice = String(localized: "Couldn't save changes for \(updated.name).")
     }
     await refresh(full: true)
+    return saved
   }
 
   /// The paired device a stream belongs to. Prefers the explicit `clientUuid` reported by the
@@ -1137,27 +1229,113 @@ public final class AppModel {
     await change(ServiceConfig.Key.keyboard, to: enabled) { $0.enableKeyboard = enabled }
   }
 
-  /// Toggle global client controller input (`controller`).
-  public func setEnableController(_ enabled: Bool) async {
-    await change(ServiceConfig.Key.controller, to: enabled) { $0.enableController = enabled }
+  /// Update the commands run before and after every app (`global_prep_cmd`).
+  /// - Returns: Whether the service saved them.
+  @discardableResult
+  public func setGlobalPrepCommands(_ commands: [AppPrepCommand]) async -> Bool {
+    let kept = commands.filter { !$0.doCmd.isEmpty || !$0.undoCmd.isEmpty }
+    return await change(ServiceConfig.Key.globalPrepCmds, rawValue: AppPrepCommand.encodeList(kept)) {
+      $0.globalPrepCmds = kept
+    }
+  }
+
+  /// Keep ended streams for a number of days, or 0 for good (`session_history_ttl_days`). The
+  /// service deletes older ones right away.
+  /// - Returns: Whether the service saved it.
+  public func setHistoryDays(_ days: Int) async -> Bool {
+    await change(ServiceConfig.Key.historyDays, rawValue: String(days)) { $0.historyDays = days }
+  }
+
+  /// Update the commands run when a device starts and stops streaming.
+  /// - Returns: Whether the service saved them.
+  @discardableResult
+  public func setClientCommands(_ device: PairedClient, connect: [String], disconnect: [String]) async -> Bool {
+    var updated = device
+    updated.doCmds = connect.map { ClientCommandEntry(cmd: $0) }
+    updated.undoCmds = disconnect.map { ClientCommandEntry(cmd: $0) }
+    // The service also drops them when this is off, which nothing in the app shows.
+    updated.allowClientCommands = true
+    return await saveClient(updated)
+  }
+
+  /// The entries that keep a device's own commands from running.
+  public var appsSkippingDeviceCommands: [AppEntry] {
+    apps.filter { !$0.allowClientCommands }
+  }
+
+  /// Let devices' own commands run with every app.
+  /// - Returns: Whether the service saved every entry.
+  @discardableResult
+  public func allowDeviceCommandsInAllApps() async -> Bool {
+    guard let client, appsLoaded else { return false }
+    var saved = true
+    for (index, app) in apps.enumerated() where !app.allowClientCommands {
+      var updated = app
+      updated.allowClientCommands = true
+      saved = ((try? await client.saveApp(updated, index: index)) ?? false) && saved
+    }
+    await refresh(full: true)
+    if !saved {
+      notice = String(localized: "Couldn't save the app.")
+    }
+    return saved
   }
 
   /// Create or update an application in `apps.json`.
+  /// - Parameters:
+  ///   - app: The application.
+  ///   - index: Its place in the list, or nil to add it.
+  ///   - cover: A new cover for it as PNG data, or nil to keep the one `app` names.
   @discardableResult
-  public func saveApp(_ app: AppEntry, index: Int?) async -> Bool {
+  public func saveApp(_ app: AppEntry, index: Int?, cover: Data? = nil) async -> Bool {
     guard let client else { return false }
-    do {
-      let ok = try await client.saveApp(app, index: index)
-      if ok {
-        await refresh(full: true)
-      } else {
-        notice = String(localized: "Couldn't save the app.")
+    let previousCover = apps.first { !app.uuid.isEmpty && $0.uuid == app.uuid }?.imagePath
+    var app = app
+    var newCover: URL?
+    if let cover {
+      // A new name each time: the service and devices tell covers apart by path.
+      let file = coversFolder.appending(path: "\(AppCover.filePrefix)\(UUID().uuidString).png")
+      do {
+        try FileManager.default.createDirectory(at: coversFolder, withIntermediateDirectories: true)
+        try cover.write(to: file, options: .atomic)
+      } catch {
+        notice = String(localized: "Couldn't save the cover.")
+        return false
       }
-      return ok
-    } catch {
-      notice = String(localized: "Couldn't save the app.")
-      return false
+      app.imagePath = file.path
+      newCover = file
     }
+    if (try? await client.saveApp(app, index: index)) == true {
+      await refresh(full: true)
+      if let previousCover, previousCover != app.imagePath {
+        removeUnusedCover(previousCover)
+      }
+      return true
+    }
+    if let newCover {
+      try? FileManager.default.removeItem(at: newCover)
+    }
+    notice = String(localized: "Couldn't save the app.")
+    return false
+  }
+
+  /// The cover devices show for an app, or nil when it has none.
+  public func appCover(for app: AppEntry) async -> Data? {
+    guard let client, !app.uuid.isEmpty else { return nil }
+    return try? await client.appCover(uuid: app.uuid)
+  }
+
+  /// Delete a cover this app made once no entry uses it. Pictures from elsewhere are never touched.
+  private func removeUnusedCover(_ path: String) {
+    let file = URL(fileURLWithPath: path)
+    guard appsLoaded,
+          file.lastPathComponent.hasPrefix(AppCover.filePrefix),
+          file.deletingLastPathComponent().standardizedFileURL.path == coversFolder.standardizedFileURL.path,
+          !apps.contains(where: { $0.imagePath == path })
+    else {
+      return
+    }
+    try? FileManager.default.removeItem(at: file)
   }
 
   /// Delete an application from `apps.json`.
@@ -1168,6 +1346,10 @@ public final class AppModel {
       let ok = try await client.deleteApp(uuid: app.uuid.isEmpty ? nil : app.uuid, index: index)
       if ok {
         await refresh(full: true)
+        // The service keeps a removed Desktop entry, cover included, to restore it later.
+        if !app.isBuiltInDesktop {
+          removeUnusedCover(app.imagePath)
+        }
       } else {
         notice = String(localized: "Couldn't remove the app.")
       }
@@ -1274,22 +1456,28 @@ public final class AppModel {
 
   /// Check for a newer Sunshine Enhanced release via the service's updater.
   public func checkForUpdates(force: Bool = true) async {
-    guard let client else { return }
+    guard !checkingUpdates, let client else { return }
     checkingUpdates = true
+    updateStatus = nil
     defer { checkingUpdates = false }
     do {
+      // The service has a 20-second budget across all release pages.
+      let deadline = ContinuousClock.now + .seconds(25)
       var status = try await client.updateStatus(force: force)
-      updateStatus = status
-      if force && status.checking {
-        for _ in 0..<8 {
-          try? await Task.sleep(for: .milliseconds(500))
-          if let next = try? await client.updateStatus(force: false) {
-            status = next
-            updateStatus = next
-            if !next.checking { break }
-          }
-        }
+      while status.checking {
+        try await Task.sleep(for: .milliseconds(500))
+        guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+        status = try await client.updateStatus(force: false)
       }
+      try Task.checkCancellation()
+      // Older services can return cached candidates even when this check failed.
+      if let result = status.lastCheck, result != .ok {
+        status.latestRelease = nil
+        status.latestPrerelease = nil
+      }
+      updateStatus = status
+    } catch is CancellationError {
+      return
     } catch {
       notice = String(localized: "Couldn't check for updates.")
     }
@@ -1299,9 +1487,10 @@ public final class AppModel {
     await change(key, rawValue: ServiceConfig.string(for: enabled), update: update)
   }
 
-  private func change(_ key: String, rawValue: String, update: (inout ServiceConfig) -> Void) async {
+  @discardableResult
+  private func change(_ key: String, rawValue: String, update: (inout ServiceConfig) -> Void) async -> Bool {
     guard let client else {
-      return
+      return false
     }
     do {
       let change = try await client.setConfig([key: rawValue])
@@ -1313,8 +1502,10 @@ public final class AppModel {
       } else if change.deferred {
         deferredPending = true
       }
+      return true
     } catch {
       notice = String(localized: "Couldn't change the setting.")
+      return false
     }
   }
 
@@ -1341,6 +1532,11 @@ public final class AppModel {
   }
 
   func apply(_ state: ServiceSupervisor.State) {
+    hostLoaded = false
+    hostRefreshFailed = false
+    permissions = MacOSPermissions()
+    appsLoaded = false
+    logsLoaded = false
     phase = ServicePhase(state)
     if case .running(let endpoint) = state {
       self.endpoint = endpoint
@@ -1356,6 +1552,7 @@ public final class AppModel {
     clientRecentSessions = [:]
     hostStats = HostStats()
     backfilledSessions = []
+    streamActivity = StreamActivityTracker()
     sessionStatus = SessionStatus()
     if state == .stopped {
       restartNeeded = false
@@ -1364,6 +1561,9 @@ public final class AppModel {
   }
 
   func handle(_ event: ServiceEvent) {
+    if let notice = streamActivity.handle(event) {
+      onStreamActivity?(notice)
+    }
     switch event.kind {
     case .streamStarted, .streamStopped, .clientConnected:
       Task { await refresh(full: true) }

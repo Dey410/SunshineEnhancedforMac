@@ -12,13 +12,13 @@
         }
       }
     },
-    "%@ jitter": {
+    "%@ started streaming": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "抖动 %@"
+            "value": "「%@」开始串流"
           }
         }
       }
@@ -29,6 +29,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 项未允许"
+          }
+        }
+      }
+    },
+    "%lld days": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 天"
           }
         }
       }
@@ -66,17 +77,6 @@
         }
       }
     },
-    "%lld loss": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "丢包 %lld"
-          }
-        }
-      }
-    },
     "%lld loss · %@ jitter": {
       "extractionState": "manual",
       "localizations": {
@@ -99,6 +99,17 @@
         }
       }
     },
+    "%lld new losses in 10s": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 10 秒新增丢包 %lld"
+          }
+        }
+      }
+    },
     "%lld of %lld lines": {
       "extractionState": "manual",
       "localizations": {
@@ -117,6 +128,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "已配对 %lld 台设备"
+          }
+        }
+      }
+    },
+    "%lld streams": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld stream"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld streams"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次"
           }
         }
       }
@@ -242,6 +282,17 @@
         }
       }
     },
+    "A device started streaming": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有设备开始串流"
+          }
+        }
+      }
+    },
     "A device wants to pair": {
       "extractionState": "manual",
       "localizations": {
@@ -311,6 +362,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "上方"
+          }
+        }
+      }
+    },
+    "Access & Sharing": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问与共享"
           }
         }
       }
@@ -444,6 +506,17 @@
         }
       }
     },
+    "Add Command": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加命令"
+          }
+        }
+      }
+    },
     "Add Prep Command Pair": {
       "localizations": {
         "zh-Hans": {
@@ -563,6 +636,28 @@
         }
       }
     },
+    "All Devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有设备"
+          }
+        }
+      }
+    },
+    "All Input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部输入"
+          }
+        }
+      }
+    },
     "All Permissions": {
       "extractionState": "manual",
       "localizations": {
@@ -580,17 +675,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部串流"
-          }
-        }
-      }
-    },
-    "All checks passed": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部检查通过"
           }
         }
       }
@@ -657,6 +741,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "在「登录项」里允许 Sunshine Enhanced for Mac 后才会生效。"
+          }
+        }
+      }
+    },
+    "Allow in All Apps": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部允许"
           }
         }
       }
@@ -757,6 +852,17 @@
         }
       }
     },
+    "App Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用操作"
+          }
+        }
+      }
+    },
     "App Name": {
       "extractionState": "manual",
       "localizations": {
@@ -764,6 +870,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用名称"
+          }
+        }
+      }
+    },
+    "App library unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法读取应用库"
           }
         }
       }
@@ -807,6 +924,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "Arrange Displays": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整排列"
           }
         }
       }
@@ -862,6 +990,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "音频采集或虚拟扬声器/麦克风初始化异常，请前往「音频设置」检查驱动状态。"
+          }
+        }
+      }
+    },
+    "Audio drivers not installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装音频驱动"
           }
         }
       }
@@ -939,6 +1078,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动端口映射（UPnP）"
+          }
+        }
+      }
+    },
+    "Automation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动化"
+          }
+        }
+      }
+    },
+    "Average %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平均 %@"
           }
         }
       }
@@ -1027,6 +1188,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "内置桌面入口"
+          }
+        }
+      }
+    },
+    "By Connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按连接方式"
+          }
+        }
+      }
+    },
+    "By Device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按设备"
           }
         }
       }
@@ -1128,6 +1311,28 @@
         }
       }
     },
+    "Check that the service is running.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认串流服务已启动。"
+          }
+        }
+      }
+    },
+    "Checks incomplete": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分项目尚未完成检查"
+          }
+        }
+      }
+    },
     "Choose .app…": {
       "extractionState": "manual",
       "localizations": {
@@ -1139,12 +1344,34 @@
         }
       }
     },
+    "Choose Extend in the preview to arrange your displays.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在预览中选择「扩展」后可调整屏幕排列。"
+          }
+        }
+      }
+    },
     "Choose How You Connect": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "选择连接方式"
+          }
+        }
+      }
+    },
+    "Choose Image…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择图片…"
           }
         }
       }
@@ -1193,6 +1420,17 @@
         }
       }
     },
+    "Client losses · %lld total": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "客户端累计报告丢包 %lld"
+          }
+        }
+      }
+    },
     "Clipboard Sync": {
       "extractionState": "manual",
       "localizations": {
@@ -1215,6 +1453,61 @@
         }
       }
     },
+    "Command": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令"
+          }
+        }
+      }
+    },
+    "Commands": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令"
+          }
+        }
+      }
+    },
+    "Commands don't run in a shell. For pipes or variables, run a script: /bin/sh /path/to/script.sh": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令不经过 shell 运行。需要管道或变量时，请运行脚本：/bin/sh /path/to/script.sh"
+          }
+        }
+      }
+    },
+    "Commands for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」的命令"
+          }
+        }
+      }
+    },
+    "Commands that run before and after every app": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在每个应用启动前和退出后运行的命令"
+          }
+        }
+      }
+    },
     "Completed streams will appear here with frame rate and network diagnostics.": {
       "extractionState": "manual",
       "localizations": {
@@ -1232,17 +1525,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "配置文件夹"
-          }
-        }
-      }
-    },
-    "Configured Apps": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已配置应用"
           }
         }
       }
@@ -1308,17 +1590,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续"
-          }
-        }
-      }
-    },
-    "Controller": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手柄"
           }
         }
       }
@@ -1498,6 +1769,17 @@
         }
       }
     },
+    "Couldn't read that image.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取这张图片。"
+          }
+        }
+      }
+    },
     "Couldn't remove the app.": {
       "extractionState": "manual",
       "localizations": {
@@ -1560,6 +1842,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法保存该应用。"
+          }
+        }
+      }
+    },
+    "Couldn't save the cover.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存封面。"
           }
         }
       }
@@ -1651,6 +1944,17 @@
         }
       }
     },
+    "Cover": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封面"
+          }
+        }
+      }
+    },
     "Create a 3-minute code to pair remotely without walking back to this Mac.": {
       "extractionState": "manual",
       "localizations": {
@@ -1658,6 +1962,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "生成 3 分钟有效的一次性配对码，无需跑回这台 Mac 输入 PIN。"
+          }
+        }
+      }
+    },
+    "Custom": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
+      }
+    },
+    "Custom…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义…"
           }
         }
       }
@@ -1727,6 +2053,17 @@
         }
       }
     },
+    "Delete Older Streams": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除更早的记录"
+          }
+        }
+      }
+    },
     "Delete Record": {
       "extractionState": "manual",
       "localizations": {
@@ -1734,6 +2071,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除记录"
+          }
+        }
+      }
+    },
+    "Delete streams older than %lld days?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除 %lld 天前的串流记录吗？"
           }
         }
       }
@@ -1802,16 +2150,6 @@
         }
       }
     },
-    "Desktop arrangement and streaming app library": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "桌面屏幕排列与串流应用库"
-          }
-        }
-      }
-    },
     "Device": {
       "extractionState": "manual",
       "localizations": {
@@ -1819,6 +2157,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备"
+          }
+        }
+      }
+    },
+    "Device Microphone": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备麦克风"
           }
         }
       }
@@ -1834,6 +2183,17 @@
         }
       }
     },
+    "Device Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备设置"
+          }
+        }
+      }
+    },
     "Devices": {
       "extractionState": "manual",
       "localizations": {
@@ -1845,22 +2205,23 @@
         }
       }
     },
-    "Diagnostics": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "诊断"
-          }
-        }
-      }
-    },
     "Diagnostics & Network": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "诊断与网络"
+          }
+        }
+      }
+    },
+    "Disable All Input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭所有输入"
           }
         }
       }
@@ -1887,13 +2248,13 @@
         }
       }
     },
-    "Disconnect Streams": {
+    "Disconnect All Streams": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "断开当前串流"
+            "value": "断开全部串流"
           }
         }
       }
@@ -1964,6 +2325,17 @@
         }
       }
     },
+    "Display Resolution": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器分辨率"
+          }
+        }
+      }
+    },
     "Display Settings…": {
       "localizations": {
         "zh-Hans": {
@@ -1996,6 +2368,17 @@
         }
       }
     },
+    "Displays": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器"
+          }
+        }
+      }
+    },
     "Done": {
       "extractionState": "manual",
       "localizations": {
@@ -2003,6 +2386,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "完成"
+          }
+        }
+      }
+    },
+    "Drag the tablet or choose a side. Saved for this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动平板或选择方向，位置将按设备保存。"
+          }
+        }
+      }
+    },
+    "Drag to reorder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动排序"
           }
         }
       }
@@ -2051,6 +2456,17 @@
         }
       }
     },
+    "Enable All Input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许所有输入"
+          }
+        }
+      }
+    },
     "Enable Touch & Apple Pencil": {
       "extractionState": "manual",
       "localizations": {
@@ -2091,17 +2507,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "合上盖子时结束串流"
-          }
-        }
-      }
-    },
-    "Enter 4-digit PIN": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入 4 位 PIN"
           }
         }
       }
@@ -2190,6 +2595,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "所有已配对设备都会断开连接，并需要重新输入 PIN 码配对。"
+          }
+        }
+      }
+    },
+    "Every past stream, by day and device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按日期和设备查看过往串流"
           }
         }
       }
@@ -2357,6 +2773,17 @@
         }
       }
     },
+    "Forever": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "永久"
+          }
+        }
+      }
+    },
     "Forwards smooth trackpad and high-precision wheel scrolling.": {
       "extractionState": "manual",
       "localizations": {
@@ -2408,17 +2835,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已刷新关键帧"
-          }
-        }
-      }
-    },
-    "Game Controller": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "游戏手柄"
           }
         }
       }
@@ -2488,12 +2904,45 @@
         }
       }
     },
+    "Global Prep Commands": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局前置命令"
+          }
+        }
+      }
+    },
+    "Grant all permissions?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许此设备使用全部权限？"
+          }
+        }
+      }
+    },
     "Grant macOS Permissions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "授予 macOS 系统权限"
+          }
+        }
+      }
+    },
+    "Grid": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网格"
           }
         }
       }
@@ -2563,6 +3012,28 @@
         }
       }
     },
+    "Heavy Packet Loss": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢包严重"
+          }
+        }
+      }
+    },
+    "Height": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高"
+          }
+        }
+      }
+    },
     "High-Quality Audio": {
       "extractionState": "manual",
       "localizations": {
@@ -2592,6 +3063,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "高精度毫秒时钟与帧序色块，同框拍摄 Mac 与 iPad 即可测出端到端真实延迟。"
+          }
+        }
+      }
+    },
+    "History": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史"
+          }
+        }
+      }
+    },
+    "History unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取历史"
           }
         }
       }
@@ -2651,13 +3144,24 @@
         }
       }
     },
-    "Host Readiness": {
+    "Host checks passed": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本机就绪状态"
+            "value": "主机检查通过"
+          }
+        }
+      }
+    },
+    "Host latency passed 16 ms in %@ of samples (%lld of %lld), %@ ms at most.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机延迟有 %1$@ 的采样超过 16 ms（%3$lld 次中有 %2$lld 次），最高 %4$@ ms。"
           }
         }
       }
@@ -2669,6 +3173,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "主机名、语言、登录时启动与检查更新"
+          }
+        }
+      }
+    },
+    "Host send jitter %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机发送抖动 %@"
+          }
+        }
+      }
+    },
+    "Host status unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取主机状态"
           }
         }
       }
@@ -2783,6 +3309,17 @@
         }
       }
     },
+    "Input Devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入设备"
+          }
+        }
+      }
+    },
     "Inspects log issues, network addresses, ports, and host components.": {
       "localizations": {
         "zh-Hans": {
@@ -2837,17 +3374,6 @@
         }
       }
     },
-    "Interrupted": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "异常中断"
-          }
-        }
-      }
-    },
     "It quit again right after restarting (%@). Check the log, then start it again.": {
       "extractionState": "manual",
       "localizations": {
@@ -2881,6 +3407,28 @@
         }
       }
     },
+    "Keep History": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留历史"
+          }
+        }
+      }
+    },
+    "Keep Mac Awake": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保持 Mac 唤醒"
+          }
+        }
+      }
+    },
     "Keep Mac Default Output": {
       "extractionState": "manual",
       "localizations": {
@@ -2909,6 +3457,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "当 VoidLink 切到后台时，保持虚拟显示器不销毁。"
+          }
+        }
+      }
+    },
+    "Keeps this Mac from sleeping when idle, so devices can connect. The display can still turn off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空闲时不让这台 Mac 自动睡眠，方便设备随时连接；显示器仍可熄屏。"
           }
         }
       }
@@ -2975,6 +3534,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "界面语言"
+          }
+        }
+      }
+    },
+    "Last %lld Days": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 %lld 天"
+          }
+        }
+      }
+    },
+    "Last Stream": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次串流"
           }
         }
       }
@@ -3066,6 +3647,28 @@
         }
       }
     },
+    "Library View": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用库视图"
+          }
+        }
+      }
+    },
+    "List": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表"
+          }
+        }
+      }
+    },
     "Listens on both IPv4 and IPv6 addresses. Restart required.": {
       "extractionState": "manual",
       "localizations": {
@@ -3131,17 +3734,6 @@
         }
       }
     },
-    "Locked: %@. Overrides VoidLink's choice.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已锁定：%@。会覆盖 VoidLink 中的选择。"
-          }
-        }
-      }
-    },
     "Log Diagnostics": {
       "extractionState": "manual",
       "localizations": {
@@ -3181,6 +3773,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "日志"
+          }
+        }
+      }
+    },
+    "Logs unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取日志"
+          }
+        }
+      }
+    },
+    "Longest Stream": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最长一次"
           }
         }
       }
@@ -3262,6 +3876,17 @@
         }
       }
     },
+    "Match Device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随设备"
+          }
+        }
+      }
+    },
     "Max Bitrate": {
       "extractionState": "manual",
       "localizations": {
@@ -3280,17 +3905,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "麦克风使用中"
-          }
-        }
-      }
-    },
-    "Microphone": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "麦克风"
           }
         }
       }
@@ -3522,6 +4136,17 @@
         }
       }
     },
+    "No Input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁止输入"
+          }
+        }
+      }
+    },
     "No Log Entries Yet": {
       "extractionState": "manual",
       "localizations": {
@@ -3621,6 +4246,17 @@
         }
       }
     },
+    "No packet loss, and host latency never passed 16 ms.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有丢包，主机延迟始终没有超过 16 ms。"
+          }
+        }
+      }
+    },
     "No paired devices yet": {
       "extractionState": "manual",
       "localizations": {
@@ -3654,13 +4290,24 @@
         }
       }
     },
-    "No stream in progress": {
+    "No sleep when idle": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有正在进行的串流"
+            "value": "空闲时不自动睡眠"
+          }
+        }
+      }
+    },
+    "No streams in this time. Older ones are in the list.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段时间没有串流，更早的记录在左侧列表里。"
           }
         }
       }
@@ -3738,6 +4385,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "未在 apps.json 中找到"
+          }
+        }
+      }
+    },
+    "Notifications": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知"
+          }
+        }
+      }
+    },
+    "Notifications for this app are turned off in System Settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统设置中已关闭此 App 的通知。"
           }
         }
       }
@@ -3917,36 +4586,6 @@
         }
       }
     },
-    "Open Web UI": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开网页管理界面"
-          }
-        }
-      }
-    },
-    "Open Web UI…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开网页管理界面…"
-          }
-        }
-      }
-    },
-    "Open advanced Sunshine settings in your browser": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在浏览器中打开高级网页设置"
-          }
-        }
-      }
-    },
     "Open at Login": {
       "extractionState": "manual",
       "localizations": {
@@ -3975,6 +4614,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "按需加密"
+          }
+        }
+      }
+    },
+    "Other Devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他设备"
+          }
+        }
+      }
+    },
+    "Over %lld ms": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 %lld ms"
+          }
+        }
+      }
+    },
+    "Overrides the client’s choice.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "覆盖客户端选择的布局。"
+          }
+        }
+      }
+    },
+    "Overview": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "概览"
           }
         }
       }
@@ -4018,17 +4701,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "配对"
-          }
-        }
-      }
-    },
-    "Pair Device": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配对设备"
           }
         }
       }
@@ -4164,6 +4836,17 @@
         }
       }
     },
+    "Peak %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最高 %@"
+          }
+        }
+      }
+    },
     "Permissions": {
       "extractionState": "manual",
       "localizations": {
@@ -4217,6 +4900,17 @@
         }
       }
     },
+    "Plays on the device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在设备上播放"
+          }
+        }
+      }
+    },
     "Port must be between 1029 and 65514.": {
       "extractionState": "manual",
       "localizations": {
@@ -4261,6 +4955,17 @@
         }
       }
     },
+    "Preview only. Choose a desktop on the client to start streaming.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此处仅供预览，请在客户端选择桌面开始串流。"
+          }
+        }
+      }
+    },
     "Prioritizes low-latency VideoToolbox frame delivery.": {
       "extractionState": "manual",
       "localizations": {
@@ -4279,6 +4984,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "公网 IPv4"
+          }
+        }
+      }
+    },
+    "Quick Controls": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷控制"
           }
         }
       }
@@ -4382,17 +5098,6 @@
         }
       }
     },
-    "Recent Streams": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最近的串流"
-          }
-        }
-      }
-    },
     "Reconnect from VoidLink to resume, or remove the virtual display below.": {
       "localizations": {
         "zh-Hans": {
@@ -4410,6 +5115,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新关键帧"
+          }
+        }
+      }
+    },
+    "Refresh Rate": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新率"
           }
         }
       }
@@ -4524,6 +5240,17 @@
         }
       }
     },
+    "Reset": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原"
+          }
+        }
+      }
+    },
     "Restart": {
       "extractionState": "manual",
       "localizations": {
@@ -4542,6 +5269,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "重启服务"
+          }
+        }
+      }
+    },
+    "Restart and end all streams?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启服务并结束全部串流？"
           }
         }
       }
@@ -4666,6 +5404,50 @@
         }
       }
     },
+    "Run Shortcut": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行快捷指令"
+          }
+        }
+      }
+    },
+    "Run before and after every app, desktops included, unless the app skips them. The stream waits for commands before launch, and doesn't start if one fails.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在每个应用（包括桌面）启动前和退出后运行，已设为跳过的应用除外。串流会等待启动前命令完成，命令失败时不会开始。"
+          }
+        }
+      }
+    },
+    "Run commands or shortcuts when this device starts or stops streaming.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此设备开始或停止串流时运行命令或快捷指令。"
+          }
+        }
+      }
+    },
+    "Run each time this device starts or stops streaming, pausing and resuming included. The stream doesn't wait for them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备每次开始或停止串流时运行，包括暂停和恢复。串流不会等待命令完成。"
+          }
+        }
+      }
+    },
     "Running": {
       "extractionState": "manual",
       "localizations": {
@@ -4695,26 +5477,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已保存的修改将在当前串流结束后生效。"
-          }
-        }
-      }
-    },
-    "Saved for %@ in Extend mode.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已为 %@ 保存（扩展屏模式生效）。"
-          }
-        }
-      }
-    },
-    "Saved per device for Extend mode.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "按设备分别保存（扩展屏模式生效）。"
           }
         }
       }
@@ -4792,6 +5554,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "屏幕坐标（手势模拟）"
+          }
+        }
+      }
+    },
+    "Screen recording required": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要屏幕录制权限"
           }
         }
       }
@@ -4936,6 +5709,17 @@
         }
       }
     },
+    "Sets the virtual display from the next stream on. The video keeps the resolution and frame rate chosen in VoidLink.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从下次串流起用于虚拟显示器。视频仍使用 VoidLink 中选择的分辨率和帧率。"
+          }
+        }
+      }
+    },
     "Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -4996,6 +5780,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 VoidLink 发现这台 Mac 时显示的名称；留空则使用本机名称。"
+          }
+        }
+      }
+    },
+    "Shown in VoidLink's app list. Portrait images, 3:4, fit best.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示在 VoidLink 的应用列表中，建议使用 3:4 的竖图。"
+          }
+        }
+      }
+    },
+    "Shows which device connected, and how long it streamed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示连接的设备和串流时长。"
+          }
+        }
+      }
+    },
+    "Skip Device Commands": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过设备命令"
           }
         }
       }
@@ -5328,6 +6145,28 @@
         }
       }
     },
+    "Streaming": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流中"
+          }
+        }
+      }
+    },
+    "Streaming %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在串流「%@」"
+          }
+        }
+      }
+    },
     "Streaming Audio": {
       "extractionState": "manual",
       "localizations": {
@@ -5346,6 +6185,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "串流服务"
+          }
+        }
+      }
+    },
+    "Streaming Starts and Ends": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流开始和结束时"
+          }
+        }
+      }
+    },
+    "Streaming app library": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流应用库"
+          }
+        }
+      }
+    },
+    "Streaming ended": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流已结束"
           }
         }
       }
@@ -5379,6 +6251,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在串流到 %lld 台设备"
+          }
+        }
+      }
+    },
+    "Streams": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流次数"
           }
         }
       }
@@ -5449,6 +6332,17 @@
         }
       }
     },
+    "Target %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 %lld"
+          }
+        }
+      }
+    },
     "Target Bitrate": {
       "extractionState": "manual",
       "localizations": {
@@ -5482,6 +6376,35 @@
         }
       }
     },
+    "The device reported %lld lost frames.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The device reported %lld lost frame."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The device reported %lld lost frames."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备报告丢失 %lld 帧。"
+          }
+        }
+      }
+    },
     "The device will need to pair with a new PIN to connect again.": {
       "extractionState": "manual",
       "localizations": {
@@ -5500,6 +6423,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "绿色中线闪烁与每秒提示音同步，同时观察蓝色滑条是否平滑无卡顿。"
+          }
+        }
+      }
+    },
+    "The service deletes them now, and keeps deleting streams as they reach that age. This can't be undone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些记录会立即删除，之后到期的记录也会自动删除。此操作无法撤销。"
           }
         }
       }
@@ -5537,24 +6471,46 @@
         }
       }
     },
-    "This Mac is properly configured for low-latency streaming.": {
+    "The virtual display takes the resolution and refresh rate VoidLink asks for.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 Mac 已就绪，可以进行低延迟串流。"
+            "value": "虚拟显示器使用 VoidLink 请求的分辨率和刷新率。"
           }
         }
       }
     },
-    "This device can view the screen, but touch, keyboard, and controller input are disabled.": {
+    "These apps skip device commands: %@": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备目前仅能观看画面，触控、键鼠和手柄输入已禁用。"
+            "value": "以下应用会跳过设备命令：%@"
+          }
+        }
+      }
+    },
+    "This also enables file transfers and server commands for this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备还将获得文件传输和执行主机命令的权限。"
+          }
+        }
+      }
+    },
+    "This device can view the screen, but touch and keyboard input are disabled.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备目前仅能观看画面，触控和键鼠输入已禁用。"
           }
         }
       }
@@ -5566,6 +6522,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "此设备仍保持配对状态，但在恢复接入前无法连接。"
+          }
+        }
+      }
+    },
+    "This disconnects all devices and ends paused sessions.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有设备都将断开连接，已暂停的会话也会结束。"
           }
         }
       }
@@ -5613,12 +6580,45 @@
         }
       }
     },
+    "Time Streamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流时长"
+          }
+        }
+      }
+    },
+    "Time per Day": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每天串流时长"
+          }
+        }
+      }
+    },
     "Timer": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "计时器"
+          }
+        }
+      }
+    },
+    "Today": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天"
           }
         }
       }
@@ -5674,6 +6674,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "触控路径"
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
           }
         }
       }
@@ -5971,6 +6982,17 @@
         }
       }
     },
+    "Use App Icon": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用应用图标"
+          }
+        }
+      }
+    },
     "Use Default (%@)": {
       "extractionState": "manual",
       "localizations": {
@@ -5982,13 +7004,24 @@
         }
       }
     },
-    "Use the quick actions below to resolve each item.": {
+    "Use even numbers, from 640 × 480 to 7680 × 4320.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请按下方快捷按钮逐项处理。"
+            "value": "请输入偶数，范围为 640 × 480 到 7680 × 4320。"
+          }
+        }
+      }
+    },
+    "Used as Mac input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用作 Mac 的声音输入"
           }
         }
       }
@@ -6069,6 +7102,17 @@
         }
       }
     },
+    "View All": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部"
+          }
+        }
+      }
+    },
     "View-only": {
       "extractionState": "manual",
       "localizations": {
@@ -6087,17 +7131,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅观看模式"
-          }
-        }
-      }
-    },
-    "Virtual Audio": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "虚拟音频驱动"
           }
         }
       }
@@ -6256,16 +7289,6 @@
         }
       }
     },
-    "Web Interface": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "网页管理界面"
-          }
-        }
-      }
-    },
     "When Finished": {
       "extractionState": "manual",
       "localizations": {
@@ -6273,6 +7296,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "到期操作"
+          }
+        }
+      }
+    },
+    "When Streaming Ends": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止串流时"
+          }
+        }
+      }
+    },
+    "When Streaming Starts": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始串流时"
+          }
+        }
+      }
+    },
+    "Width": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宽"
           }
         }
       }
@@ -6317,6 +7373,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作目录"
+          }
+        }
+      }
+    },
+    "Yesterday": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "昨天"
           }
         }
       }

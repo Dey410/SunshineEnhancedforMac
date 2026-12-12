@@ -20,6 +20,18 @@ import Testing
     #expect(seen.request?.value(forHTTPHeaderField: "Accept") == "application/json")
   }
 
+  @Test func historyPagesAskForWhatFollows() async throws {
+    let seen = Seen()
+    let client = StubProtocol.client { request, body in
+      seen.record(request, body)
+      return .init(body: #"{"sessions":[]}"#)
+    }
+    _ = try await client.recentSessions(limit: 50)
+    #expect(seen.request?.url?.query() == "limit=50")
+    _ = try await client.recentSessions(limit: 50, offset: 100, clientUUID: "u1")
+    #expect(seen.request?.url?.query() == "limit=50&offset=100&client_uuid=u1")
+  }
+
   @Test func updateStatusReportsAnUnavailableReleaseFeed() async throws {
     // A private repository answers 404: the service says so instead of reporting no newer release.
     let client = StubProtocol.client { request, _ in

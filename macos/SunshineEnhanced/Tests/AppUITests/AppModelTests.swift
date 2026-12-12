@@ -15,6 +15,103 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
 
 @MainActor
 @Suite struct AppModelTests {
+  @Test func slowUpdateCheckDiscardsStaleReleasesOnFailure() async {
+    let stub = ServiceStub.typical()
+    let path = "/api/updates/status"
+    let model = attachedModel(stub)
+    model.activate()
+    stub.set(path, #"{"last_check":"ok","latest_release":{"version":"2"}}"#)
+    await model.checkForUpdates()
+    #expect(model.updateStatus?.latestRelease?.version == "2")
+    stub.set(path, #"{"checking":true}"#)
+    let check = Task { await model.checkForUpdates() }
+    try? await Task.sleep(for: .milliseconds(4300))
+    #expect(model.checkingUpdates)
+    #expect(model.updateStatus == nil)
+    stub.set(path, #"{"last_check":"unavailable","latest_release":{"version":"2"}}"#)
+    await check.value
+    #expect(model.updateStatus?.lastCheck == .unavailable)
+    #expect(model.updateStatus?.latestRelease == nil)
+    #expect(!model.checkingUpdates)
+  }
+
+  @Test(arguments: [("桌面", "extended", "exclusive"), ("Desktop", "exclusive", "extended")])
+  func restoreSkipsNamedDesktopWithEditedLayout(name: String, layout: String, other: String) async throws {
+    let stub = ServiceStub.typical()
+    stub.set("/api/apps", """
+      {"apps":[{"name":"\(name)","virtual-display-layout":"\(layout)"},
+               {"name":"Other","virtual-display-layout":"\(other)"}]}
+      """)
+    stub.set("POST /api/apps/system/desktop/restore", status: 400, #"{"status":false}"#)
+    stub.set("POST /api/apps", #"{"status":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { model.phase == .running })
+    #expect(DoctorSummary.desktopAppPresent(in: model))
+    #expect(model.apps.first?.desktopMode == layout)
+    await model.restoreMissingBuiltInDesktops()
+    #expect(stub.count("/api/apps/system/desktop/restore") == 0)
+    let saves = stub.requests.filter { $0.method == "POST" && $0.path == "/api/apps" }
+    #expect(saves.count == 1)
+    let request = try #require(saves.first)
+    let body = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+    #expect(body["virtual-display-layout"] as? String == layout)
+    #expect(model.notice == nil)
+  }
+
+  @Test func systemDesktopMatchesRestoreEndpoint() {
+    #expect(AppEntry(name: "Desktop", cmd: "custom").isSystemDesktop)
+    #expect(AppEntry(name: "桌面", detached: ["custom"]).isSystemDesktop)
+    #expect(AppEntry(name: "Primary", virtualDisplayLayout: "automatic").isSystemDesktop)
+    #expect(!AppEntry(name: "Custom", cmd: "custom", virtualDisplayLayout: "automatic").isSystemDesktop)
+    #expect(!AppEntry(name: "Custom", detached: ["custom"], virtualDisplayLayout: "automatic").isSystemDesktop)
+    #expect(!AppEntry(name: "Desktop · Extend", virtualDisplayLayout: "extended").isSystemDesktop)
+  }
+
+  @Test(arguments: [true, false])
+  func idleRefreshKeepsLastSnapshotUntilServiceChanges(attached: Bool) async {
+    let stub = ServiceStub.typical()
+    stub.set("/api/history/sessions/active", #"{"sessions":[]}"#)
+    stub.set("/api/session/status", #"{"activeSessions":0,"paused":false}"#)
+    let launch = ServiceProcess.Launch(executable: URL(fileURLWithPath: "/nonexistent"), environment: [:])
+    let mode: AppModel.Mode = attached ? .attached(endpoint) : .supervised(launch)
+    let model = AppModel(mode: mode, computerName: "Mac mini", makeClient: { _ in stub.client },
+                         readAddresses: { HostAddresses() }, readAudioDrivers: { AudioDriverStatus() })
+    if attached {
+      model.activate()
+    } else {
+      model.apply(.running(endpoint))
+    }
+    #expect(await eventually { model.hostLoaded && !model.loadingHost })
+    await model.refreshLogs()
+    #expect(DoctorSummary.complete(model))
+    let permissions = model.permissions
+    #expect(permissions.screenRecording == .granted)
+
+    stub.set("/api/config", status: 503, "{}")
+    await model.refresh(full: true)
+    #expect(model.phase == .running)
+    #expect(model.hostLoaded && model.appsLoaded && model.hostName == "Studio")
+    #expect(!DoctorSummary.complete(model))
+
+    stub.set("/api/config", #"{"status":true,"sunshine_name":"Updated"}"#)
+    stub.set("/api/macos/permissions", status: 503, "{}")
+    await model.refresh(full: true)
+    #expect(model.hostName == "Updated")
+    #expect(model.permissions == permissions)
+    #expect(!DoctorSummary.complete(model))
+
+    stub.set("/api/macos/permissions", #"{"screen_recording":"denied","accessibility":"granted","local_network":"granted","system_audio":"system_managed"}"#)
+    await model.refresh(full: true)
+    #expect(model.permissions.screenRecording == .denied)
+    #expect(DoctorSummary.complete(model))
+    if !attached {
+      model.apply(.stopped)
+      #expect(!model.hostLoaded && !model.appsLoaded)
+      #expect(model.permissions.screenRecording == .unknown)
+    }
+  }
+
   @Test func attachedModelReadsEverything() async {
     let stub = ServiceStub.typical()
     let model = attachedModel(stub)
@@ -65,8 +162,9 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
     #expect(await eventually { model.config != nil })
     let before = stub.count("/api/config")
     await model.refresh(full: false)
+    // The refresh from activating may still run, and this one then follows it.
+    #expect(await eventually { stub.count("/api/history/sessions/active") >= 2 })
     #expect(stub.count("/api/config") == before)
-    #expect(stub.count("/api/history/sessions/active") >= 2)
   }
 
   @Test func refreshAskedForMeanwhileRunsAfter() async {
@@ -142,6 +240,33 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
       ["usb_wired_streaming_enabled": "disabled"])
   }
 
+  @Test func keepingTheMacAwakeIsRememberedAndEndsWithTheService() throws {
+    let suiteName = "io.github.Dey410.sunshine-enhanced.tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let launch = ServiceProcess.Launch(executable: URL(fileURLWithPath: "/nonexistent"), environment: [:])
+    func model() -> AppModel {
+      AppModel(mode: .supervised(launch), computerName: "Mac mini",
+               makeClient: { _ in ServiceStub.typical().client }, onboardingDefaults: defaults)
+    }
+
+    let first = model()
+    first.apply(.running(endpoint))
+    #expect(!first.keepsMacAwake && !first.holdsOffIdleSleep)
+    first.setKeepsMacAwake(true)
+    #expect(first.holdsOffIdleSleep)
+    first.apply(.stopped)
+    #expect(first.keepsMacAwake && !first.holdsOffIdleSleep)
+
+    // The next launch remembers it and applies it once the service is on.
+    let second = model()
+    #expect(second.keepsMacAwake && !second.holdsOffIdleSleep)
+    second.apply(.running(endpoint))
+    #expect(second.holdsOffIdleSleep)
+    second.setKeepsMacAwake(false)
+    #expect(!second.holdsOffIdleSleep && !model().keepsMacAwake)
+  }
+
   @Test func microphoneChangeDuringAStreamWaitsForIt() async {
     let stub = ServiceStub.typical()
     stub.set("PATCH /api/config", #"{"status":true,"appliedNow":false,"deferred":true,"restartRequired":false}"#)
@@ -166,6 +291,124 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
     await model.setStreamMicrophone(true)
     #expect(model.notice == nil)
     #expect(!model.restartNeeded)
+  }
+
+  @Test func globalPrepCommandsAreSavedAsAListAndRemovedWhenEmpty() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("PATCH /api/config", #"{"status":true,"appliedNow":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { model.config != nil })
+    func sent() throws -> [String: String]? {
+      let request = try #require(stub.requests.last { $0.method == "PATCH" })
+      return try JSONSerialization.jsonObject(with: request.body) as? [String: String]
+    }
+
+    #expect(await model.setGlobalPrepCommands([AppPrepCommand(doCmd: "echo a", undoCmd: "echo b"), AppPrepCommand()]))
+    #expect(try sent() == ["global_prep_cmd": #"[{"do":"echo a","undo":"echo b"}]"#])
+    #expect(model.config?.globalPrepCmds.map(\.doCmd) == ["echo a"])
+    #expect(await model.setGlobalPrepCommands([]))
+    #expect(try sent() == ["global_prep_cmd": ""])
+    #expect(model.config?.globalPrepCmds.isEmpty == true)
+
+    stub.set("PATCH /api/config", status: 500, "{}")
+    #expect(await model.setGlobalPrepCommands([AppPrepCommand(doCmd: "echo a")]) == false)
+    #expect(model.notice == "Couldn't change the setting.")
+  }
+
+  @Test func historyRetentionIsSavedAndReadBack() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("PATCH /api/config", #"{"status":true,"appliedNow":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { model.config != nil })
+    #expect(model.config?.historyDays == 0)
+    #expect(await model.setHistoryDays(90))
+    let request = try #require(stub.requests.last { $0.method == "PATCH" })
+    #expect(try JSONSerialization.jsonObject(with: request.body) as? [String: String] == ["session_history_ttl_days": "90"])
+    #expect(model.config?.historyDays == 90)
+    #expect(ServiceConfig(values: ["session_history_ttl_days": "30"]).historyDays == 30)
+  }
+
+  @Test func openingHistoryNarrowsItToTheDevice() async {
+    let model = attachedModel(ServiceStub.typical())
+    model.activate()
+    #expect(await eventually { !model.clients.isEmpty })
+    model.openHistory(device: model.clients[0])
+    #expect(model.selectedPage == .logs && model.selectedDiagnosticsTab == .history)
+    #expect(model.historyDeviceID == model.clients[0].uuid)
+    model.openHistory()
+    #expect(model.historyDeviceID == nil)
+  }
+
+  @Test func deviceCommandsAreSavedAndTurnedOn() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("/api/clients/list", #"{"named_certs":[{"name":"iPad","uuid":"u1","connected":false,"perm":1,"allow_client_commands":false,"display_mode":"2560x1440x60"}]}"#)
+    stub.set("POST /api/clients/update", #"{"status":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { !model.clients.isEmpty })
+    #expect(await model.setClientCommands(model.clients[0], connect: ["/bin/a", "/bin/b"], disconnect: ["/bin/c"]))
+    let request = try #require(stub.requests.last { $0.path == "/api/clients/update" })
+    let body = try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+    #expect((body["do"] as? [[String: Any]])?.compactMap { $0["cmd"] as? String } == ["/bin/a", "/bin/b"])
+    #expect((body["undo"] as? [[String: Any]])?.compactMap { $0["cmd"] as? String } == ["/bin/c"])
+    #expect(body["allow_client_commands"] as? Bool == true)
+    #expect(body["display_mode"] as? String == "2560x1440x60", "other settings stay")
+
+    stub.set("POST /api/clients/update", #"{"status":false}"#)
+    #expect(await model.setClientCommands(model.clients[0], connect: [], disconnect: []) == false)
+    #expect(model.notice == "Couldn't save changes for iPad.")
+  }
+
+  @Test func deviceCommandsCanBeAllowedInEveryApp() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("/api/apps", """
+      {"apps":[{"name":"Desktop","uuid":"A","virtual-display-layout":"automatic","allow-client-commands":false},
+               {"name":"Safari","uuid":"B"},
+               {"name":"Music","uuid":"C","allow-client-commands":false,"gamepad":"auto"}]}
+      """)
+    stub.set("POST /api/apps", #"{"status":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { model.apps.count == 3 })
+    // The service runs them unless an entry says otherwise.
+    #expect(model.appsSkippingDeviceCommands.map(\.name) == ["Desktop", "Music"])
+    #expect(await model.allowDeviceCommandsInAllApps())
+    let saves = try stub.requests.filter { $0.method == "POST" && $0.path == "/api/apps" }
+      .compactMap { try JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
+    #expect(saves.compactMap { $0["index"] as? Int } == [0, 2])
+    #expect(saves.allSatisfy { $0["allow-client-commands"] as? Bool == true })
+    #expect(saves.last?["gamepad"] as? String == "auto")
+  }
+
+  @Test func deviceDisplayModeIsSavedAndCleared() async throws {
+    let stub = ServiceStub.typical()
+    stub.set("POST /api/clients/update", #"{"status":true}"#)
+    let model = attachedModel(stub)
+    model.activate()
+    #expect(await eventually { !model.clients.isEmpty })
+    func sent() throws -> String? {
+      let request = try #require(stub.requests.last { $0.path == "/api/clients/update" })
+      return (try JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["display_mode"] as? String
+    }
+
+    await model.setClientDisplayMode(model.clients[0], mode: ClientDisplayMode(width: 2560, height: 1440, refreshRate: 120))
+    #expect(try sent() == "2560x1440x120")
+    await model.setClientDisplayMode(model.clients[0], mode: nil)
+    #expect(try sent() == "")
+  }
+
+  @Test func streamEventsReachTheNotifierOnce() {
+    let model = attachedModel(ServiceStub.typical())
+    var notices: [StreamNotice] = []
+    model.onStreamActivity = { notices.append($0) }
+    for (kind, name) in [(ServiceEvent.Kind.streamStarted, "Desktop"), (.clientConnected, "iPad"), (.streamStarted, "Desktop"),
+                         (.streamPaused, "Desktop"), (.streamPaused, "Desktop")] {
+      model.handle(ServiceEvent(kind: kind, name: name))
+    }
+    #expect(notices.count == 2)
+    #expect(notices.first == .started(device: "iPad", app: "Desktop"))
   }
 
   @Test func failedSettingChangeSaysSo() async {
@@ -491,6 +734,8 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
     // History detail & delete
     let detail = await model.loadSessionDetail(uuid: "h1")
     #expect(detail?.samples.count == 12)
+    // Without this the service sends only the last hour of a long stream.
+    #expect(stub.requests.last { $0.path == "/api/history/sessions/h1" }?.query == "full=1")
     #expect(await model.deleteSession(uuid: "h1"))
 
     // Desktop restore & per-client fine controls

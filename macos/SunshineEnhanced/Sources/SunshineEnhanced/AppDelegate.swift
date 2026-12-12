@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     model.onStreamTimerExpired = { [notifier] disconnected in
       notifier.notifyStreamTimerFinished(disconnected: disconnected)
     }
+    model.onStreamActivity = { [notifier] notice in notifier.notifyStream(notice) }
     coordinator.onShowRequest = { [opener] window in opener.open(window) }
     coordinator.onQuitRequest = { [weak self] sender in self?.quit(for: sender) }
     coordinator.startListening()
@@ -189,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         model.openPairingFlow(using: opener)
         model.acknowledgePairingRequest()
       }
-    } else if id == PairingNotifier.timerIdentifier {
+    } else if id == PairingNotifier.timerIdentifier || id == PairingNotifier.streamIdentifier {
       await MainActor.run {
         model.selectedPage = .home
         opener.open(.main)

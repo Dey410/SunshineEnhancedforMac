@@ -180,7 +180,7 @@ public struct OnboardingSheet: View {
 
       ArrangementDiagram(
         mode: .extend,
-        compact: true,
+        size: .compact,
         physicalLabel: model.displayLayout.primaryPhysicalNode?.label,
         clientLabel: "iPad"
       )

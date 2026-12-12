@@ -217,6 +217,167 @@ private struct DeviceSidebarRow: View {
   }
 }
 
+/// Choose the size and refresh rate of the virtual display a device gets.
+private struct DisplayModeRows: View {
+  let model: AppModel
+  let client: PairedClient
+
+  @State private var editingSize = false
+  @State private var widthDraft = ""
+  @State private var heightDraft = ""
+
+  private struct Size: Hashable {
+    let width: Int
+    let height: Int
+    var text: String { "\(width) × \(height)" }
+  }
+
+  private enum Choice: Hashable {
+    case device
+    case size(Size)
+    case custom
+  }
+
+  /// iPad screens, largest first.
+  private static let iPadSizes = [
+    Size(width: 2752, height: 2064), Size(width: 2732, height: 2048),
+    Size(width: 2420, height: 1668), Size(width: 2360, height: 1640),
+  ]
+  private static let wideSizes = [
+    Size(width: 3840, height: 2160), Size(width: 2560, height: 1440), Size(width: 1920, height: 1080),
+  ]
+  private static let refreshRates: [Double] = [60, 90, 120]
+
+  private var mode: ClientDisplayMode? { client.displayModeOverride }
+  private var size: Size? { mode.map { Size(width: $0.width, height: $0.height) } }
+
+  private var draftSize: Size? {
+    guard let width = Int(widthDraft.trimmingCharacters(in: .whitespaces)),
+          let height = Int(heightDraft.trimmingCharacters(in: .whitespaces)),
+          ClientDisplayMode.isValidSize(width: width, height: height)
+    else {
+      return nil
+    }
+    return Size(width: width, height: height)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      HStack {
+        Text("Display Resolution")
+          .font(.callout)
+        Spacer()
+        Picker("Display Resolution", selection: Binding(
+          get: { editingSize ? .custom : size.map { .size($0) } ?? .device },
+          set: { choose($0) }
+        )) {
+          Text("Match Device").tag(Choice.device)
+          Divider()
+          if let size, !(Self.iPadSizes + Self.wideSizes).contains(size) {
+            Text(verbatim: size.text).tag(Choice.size(size))
+            Divider()
+          }
+          ForEach(Self.iPadSizes, id: \.self) { Text(verbatim: $0.text).tag(Choice.size($0)) }
+          Divider()
+          ForEach(Self.wideSizes, id: \.self) { Text(verbatim: $0.text).tag(Choice.size($0)) }
+          Divider()
+          Text("Custom…").tag(Choice.custom)
+        }
+        .labelsHidden()
+        .fixedSize()
+      }
+
+      if editingSize {
+        HStack(spacing: 6) {
+          Spacer()
+          TextField(String(localized: "Width"), text: $widthDraft, prompt: Text(verbatim: "2560"))
+            .frame(width: 64)
+          Text(verbatim: "×").foregroundStyle(.secondary)
+          TextField(String(localized: "Height"), text: $heightDraft, prompt: Text(verbatim: "1440"))
+            .frame(width: 64)
+          Button("Cancel") { editingSize = false }
+          Button("Apply") { applyDraft() }
+            .buttonStyle(.borderedProminent)
+            .disabled(draftSize == nil)
+        }
+        .textFieldStyle(.roundedBorder)
+        .multilineTextAlignment(.trailing)
+        .controlSize(.small)
+        .onSubmit { applyDraft() }
+        if draftSize == nil, !widthDraft.isEmpty, !heightDraft.isEmpty {
+          Text("Use even numbers, from 640 × 480 to 7680 × 4320.")
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+      }
+
+      if let mode, !editingSize {
+        HStack {
+          Text("Refresh Rate")
+            .font(.callout)
+          Spacer()
+          Picker("Refresh Rate", selection: Binding(
+            get: { mode.refreshRate },
+            set: { rate in
+              var changed = mode
+              changed.refreshRate = rate
+              save(changed)
+            }
+          )) {
+            ForEach(Self.refreshRates, id: \.self) { rate in
+              Text(verbatim: "\(Int(rate)) Hz").tag(rate)
+            }
+            if !Self.refreshRates.contains(mode.refreshRate) {
+              Text(verbatim: "\(mode.refreshText) Hz").tag(mode.refreshRate)
+            }
+          }
+          .labelsHidden()
+          .fixedSize()
+        }
+      }
+
+      Text(mode == nil
+        ? String(localized: "The virtual display takes the resolution and refresh rate VoidLink asks for.")
+        : String(localized: "Sets the virtual display from the next stream on. The video keeps the resolution and frame rate chosen in VoidLink."))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+  }
+
+  private func choose(_ choice: Choice) {
+    switch choice {
+    case .device:
+      editingSize = false
+      save(nil)
+    case .size(let size):
+      editingSize = false
+      save(ClientDisplayMode(width: size.width, height: size.height, refreshRate: mode?.refreshRate ?? defaultRefreshRate))
+    case .custom:
+      widthDraft = size.map { String($0.width) } ?? ""
+      heightDraft = size.map { String($0.height) } ?? ""
+      editingSize = true
+    }
+  }
+
+  private func applyDraft() {
+    guard let draftSize else { return }
+    choose(.size(draftSize))
+  }
+
+  /// The rate this device last streamed at, if it is one of the choices.
+  private var defaultRefreshRate: Double {
+    let last = Double(model.recentSessions(for: client).first?.targetFps ?? 0)
+    return Self.refreshRates.contains(last) ? last : 60
+  }
+
+  private func save(_ mode: ClientDisplayMode?) {
+    Task { await model.setClientDisplayMode(client, mode: mode) }
+  }
+}
+
 private struct DeviceDetailPane: View {
   let model: AppModel
   let client: PairedClient
@@ -225,7 +386,9 @@ private struct DeviceDetailPane: View {
   @State private var nameDraft = ""
   @State private var disconnecting = false
   @State private var confirmingUnpair = false
+  @State private var confirmingFullAccess = false
   @State private var inspectedSession: SessionSummary?
+  @State private var editingCommands = false
 
   private static let scalePresets = [100, 125, 150, 175, 200, 250, 300]
 
@@ -282,17 +445,22 @@ private struct DeviceDetailPane: View {
         }
 
         displaySection
+        inputSection
         permissionsSection
+        commandsSection
         recentSection
         dangerZone
       }
-      .frame(maxWidth: 560, alignment: .leading)
+      .frame(maxWidth: 624, alignment: .leading)
       .padding(.horizontal, 28)
       .padding(.vertical, 22)
       .frame(maxWidth: .infinity, alignment: .center)
     }
     .sheet(item: $inspectedSession) { session in
       SessionDetailSheet(model: model, session: session)
+    }
+    .sheet(isPresented: $editingCommands) {
+      DeviceCommandsSheet(model: model, client: client)
     }
     .task(id: client.uuid) {
       await model.loadRecentSessions(for: client.uuid)
@@ -337,8 +505,9 @@ private struct DeviceDetailPane: View {
         } else {
           HStack(spacing: 6) {
             Text(verbatim: client.name.isEmpty ? client.uuid : client.name)
-              .font(.title3.weight(.semibold))
+              .font(.title2.weight(.semibold))
               .lineLimit(1)
+              .help(client.name)
             Button {
               nameDraft = client.name
               renaming = true
@@ -437,14 +606,18 @@ private struct DeviceDetailPane: View {
       VStack(alignment: .leading, spacing: 2) {
         Text("View-only device")
           .font(.callout.weight(.semibold))
-        Text("This device can view the screen, but touch, keyboard, and controller input are disabled.")
+        Text("This device can view the screen, but touch and keyboard input are disabled.")
           .font(.caption)
           .foregroundStyle(.secondary)
       }
       Spacer(minLength: 8)
-      Button("Allow All") {
-        Task { await model.allowAllPermissions(client) }
-      }
+      Button("Allow All") { confirmingFullAccess = true }
+        .confirmationDialog("Grant all permissions?", isPresented: $confirmingFullAccess) {
+          Button("Allow All", role: .destructive) { Task { await model.allowAllPermissions(client) } }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text("This also enables file transfers and server commands for this device.")
+        }
     }
     .padding(12)
     .background(Color.orange.opacity(0.11), in: .rect(cornerRadius: 10))
@@ -476,10 +649,11 @@ private struct DeviceDetailPane: View {
     )
 
     return VStack(alignment: .leading, spacing: 8) {
-      Text("Display")
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 2)
+      HStack {
+        Text("Display").font(.headline)
+        Spacer()
+        Button("Desktop Arrangement") { model.selectedPage = .displays }.buttonStyle(.link)
+      }
 
       SurfaceCard(padding: 0) {
         HStack {
@@ -499,10 +673,15 @@ private struct DeviceDetailPane: View {
             }
           }
           .labelsHidden()
-          .frame(maxWidth: 200)
+          .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+
+        Divider().padding(.leading, 14)
+
+        DisplayModeRows(model: model, client: client)
+          .id(client.uuid)
 
         Divider().padding(.leading, 14)
 
@@ -551,11 +730,40 @@ private struct DeviceDetailPane: View {
     }
   }
 
+  /// The input a device can send. Game controllers aren't among it: the service can't make virtual
+  /// ones on macOS (`alloc_gamepad` in src/platform/macos/input.cpp).
+  private static let inputMask: ClientPermissions = [.touchAndPen, .keyboardAndMouse]
+
+  private var inputSection: some View {
+    let inputs = client.permissions.intersection(Self.inputMask)
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Input Devices").font(.headline)
+        Spacer()
+        Menu {
+          Button("Enable All Input") {
+            Task { await model.setClientPermission(client, mask: Self.inputMask, enabled: true) }
+          }
+          Button("Disable All Input") {
+            Task { await model.setClientPermission(client, mask: Self.inputMask, enabled: false) }
+          }
+        } label: {
+          Text(verbatim: inputs == Self.inputMask ? String(localized: "All Input")
+            : inputs.isEmpty ? String(localized: "No Input") : String(localized: "Custom"))
+        }
+        .fixedSize()
+      }
+      SurfaceCard(padding: 0) {
+        permissionToggle(title: "Touch & Apple Pencil", mask: .touchAndPen)
+        Divider().padding(.leading, 14)
+        permissionToggle(title: "Keyboard & Mouse", mask: .keyboardAndMouse)
+      }
+    }
+  }
+
   private var permissionsSection: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Permissions")
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(.secondary)
+      Text("Access & Sharing").font(.headline)
         .padding(.horizontal, 2)
 
       SurfaceCard(padding: 0) {
@@ -567,12 +775,6 @@ private struct DeviceDetailPane: View {
             set: { enabled in Task { await model.setClientEnabled(client, enabled: enabled) } }
           )
         )
-        Divider().padding(.leading, 14)
-        permissionToggle(title: "Touch & Apple Pencil", mask: .touchAndPen)
-        Divider().padding(.leading, 14)
-        permissionToggle(title: "Keyboard & Mouse", mask: .keyboardAndMouse)
-        Divider().padding(.leading, 14)
-        permissionToggle(title: "Game Controller", mask: .inputController)
         Divider().padding(.leading, 14)
         permissionToggle(title: "Clipboard Sync", mask: .clipboard)
         Divider().padding(.leading, 14)
@@ -622,6 +824,35 @@ private struct DeviceDetailPane: View {
     ))
   }
 
+  private var commandsSection: some View {
+    let count = client.doCmds.count + client.undoCmds.count
+    return VStack(alignment: .leading, spacing: 8) {
+      Text("Automation").font(.headline)
+        .padding(.horizontal, 2)
+
+      SurfaceCard(padding: 0) {
+        HStack(spacing: 12) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Commands")
+              .font(.callout)
+            Text("Run commands or shortcuts when this device starts or stops streaming.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          if count > 0 {
+            Text(verbatim: "\(count)").foregroundStyle(.secondary).font(.callout)
+          }
+          Button("Edit…") { editingCommands = true }
+            .controlSize(.small)
+            .disabled(model.phase != .running)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+      }
+    }
+  }
+
   private var recentSection: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -629,8 +860,8 @@ private struct DeviceDetailPane: View {
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(.secondary)
         Spacer()
-        Button("Logs") {
-          model.openDiagnostics(.logs)
+        Button("View All") {
+          model.openHistory(device: client)
         }
         .buttonStyle(.link)
         .font(.callout)

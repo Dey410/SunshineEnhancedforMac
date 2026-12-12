@@ -736,6 +736,12 @@ public struct PairedClient: Decodable, Equatable, Sendable, Identifiable {
     set { perm = newValue.rawValue }
   }
 
+  /// The virtual display's size and refresh rate for this device, or nil for those it asks for.
+  public var displayModeOverride: ClientDisplayMode? {
+    get { ClientDisplayMode(displayMode) }
+    set { displayMode = newValue?.text ?? "" }
+  }
+
   /// Configured per-device UI scale override, or nil when following the global default.
   public var virtualDisplayScaleOverride: Int? {
     get { configOverrides[ServiceConfig.Key.virtualDisplayScale].flatMap(Int.init) }
@@ -907,6 +913,80 @@ public struct AppPrepCommand: Codable, Equatable, Sendable, Identifiable {
   }
 }
 
+extension AppPrepCommand {
+  /// Read the commands in `global_prep_cmd`: a JSON list, written out in the config file.
+  static func decodeList(_ text: String?) -> [AppPrepCommand] {
+    guard let text, let commands = try? JSONDecoder().decode([AppPrepCommand].self, from: Data(text.utf8)) else {
+      return []
+    }
+    return commands
+  }
+
+  /// Write commands for `global_prep_cmd`, or an empty string, which removes the setting, when
+  /// there are none.
+  ///
+  /// The service finds the end of a list in its config file by counting brackets, those inside
+  /// strings included, and drops what follows a `#`. So both are written as JSON escapes.
+  public static func encodeList(_ commands: [AppPrepCommand]) -> String {
+    let entries = commands.filter { !$0.doCmd.isEmpty || !$0.undoCmd.isEmpty }
+      .map { ["do": $0.doCmd, "undo": $0.undoCmd] }
+    guard !entries.isEmpty,
+          let data = try? JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys, .withoutEscapingSlashes])
+    else {
+      return ""
+    }
+    let inner = String(decoding: data, as: UTF8.self).dropFirst().dropLast()
+      .replacingOccurrences(of: "[", with: #"\u005b"#)
+      .replacingOccurrences(of: "]", with: #"\u005d"#)
+      .replacingOccurrences(of: "#", with: #"\u0023"#)
+    return "[\(inner)]"
+  }
+}
+
+/// The size and refresh rate of the virtual display a device gets, in place of those it asks for
+/// (`display_mode`, written as `2560x1440x60`). The video keeps the device's own size and rate.
+public struct ClientDisplayMode: Equatable, Hashable, Sendable {
+  public var width: Int
+  public var height: Int
+  /// In Hz.
+  public var refreshRate: Double
+
+  public static let widthRange = 640...7680
+  public static let heightRange = 480...4320
+
+  public init(width: Int, height: Int, refreshRate: Double) {
+    self.width = width
+    self.height = height
+    self.refreshRate = refreshRate
+  }
+
+  /// Read a mode the way the service does: a refresh rate of 1000 or more is in millihertz.
+  public init?(_ text: String) {
+    let parts = text.split(separator: "x", omittingEmptySubsequences: false)
+    guard parts.count == 3, let width = Int(parts[0]), let height = Int(parts[1]), let rate = Double(parts[2]),
+          width > 0, height > 0, rate > 0
+    else {
+      return nil
+    }
+    self.init(width: width, height: height, refreshRate: rate >= 1000 ? rate / 1000 : rate)
+  }
+
+  /// The mode as the service stores it.
+  public var text: String {
+    "\(width)x\(height)x\(refreshText)"
+  }
+
+  /// The refresh rate without a needless fraction, such as `60` or `59.94`.
+  public var refreshText: String {
+    refreshRate == refreshRate.rounded() ? String(Int(refreshRate)) : String(refreshRate)
+  }
+
+  /// Whether a virtual display can have this size: within range, and even, as video needs.
+  public static func isValidSize(width: Int, height: Int) -> Bool {
+    widthRange.contains(width) && heightRange.contains(height) && width.isMultiple(of: 2) && height.isMultiple(of: 2)
+  }
+}
+
 /// Arbitrary JSON value used to preserve unmodeled fields in `apps.json` across edits.
 public enum JSONValue: Codable, Equatable, Sendable {
   case string(String)
@@ -1013,7 +1093,7 @@ public struct AppEntry: Decodable, Equatable, Sendable, Identifiable {
   public init(uuid: String = "", name: String, cmd: String = "", detached: [String] = [],
               workingDir: String = "", imagePath: String = "", virtualDisplayLayout: String? = nil,
               autoDetach: Bool = true, waitAll: Bool = true, terminateOnPause: Bool = false,
-              allowClientCommands: Bool = false, excludeGlobalPrepCmd: Bool = false,
+              allowClientCommands: Bool = true, excludeGlobalPrepCmd: Bool = false,
               prepCmds: [AppPrepCommand] = [], extraFields: [String: JSONValue] = [:]) {
     self.uuid = uuid
     self.name = name
@@ -1043,7 +1123,7 @@ public struct AppEntry: Decodable, Equatable, Sendable, Identifiable {
     autoDetach = try c.decodeIfPresent(Bool.self, forKey: .autoDetach) ?? true
     waitAll = try c.decodeIfPresent(Bool.self, forKey: .waitAll) ?? true
     terminateOnPause = try c.decodeIfPresent(Bool.self, forKey: .terminateOnPause) ?? false
-    allowClientCommands = try c.decodeIfPresent(Bool.self, forKey: .allowClientCommands) ?? false
+    allowClientCommands = try c.decodeIfPresent(Bool.self, forKey: .allowClientCommands) ?? true
     excludeGlobalPrepCmd = try c.decodeIfPresent(Bool.self, forKey: .excludeGlobalPrepCmd) ?? false
     prepCmds = try c.decodeIfPresent([AppPrepCommand].self, forKey: .prepCmds) ?? []
 
@@ -1228,6 +1308,10 @@ public struct ServiceConfig: Equatable, Sendable {
   public var enableKeyboard: Bool
   /// Allow client game controller input (`controller`).
   public var enableController: Bool
+  /// Commands run before and after every app (`global_prep_cmd`).
+  public var globalPrepCmds: [AppPrepCommand]
+  /// Days an ended stream stays in the history, or 0 to keep all (`session_history_ttl_days`).
+  public var historyDays: Int
 
   /// Whether IPv6 listening is enabled (`address_family == "both"`).
   public var ipv6Enabled: Bool {
@@ -1247,7 +1331,8 @@ public struct ServiceConfig: Equatable, Sendable {
               hostAdaptivePacing: Bool = false, lanEncryptionMode: Int = 0, wanEncryptionMode: Int = 1,
               externalIP: String? = nil,
               highResolutionScrolling: Bool = true, enableMouse: Bool = true,
-              enableKeyboard: Bool = true, enableController: Bool = true) {
+              enableKeyboard: Bool = true, enableController: Bool = true,
+              globalPrepCmds: [AppPrepCommand] = [], historyDays: Int = 0) {
     self.hostName = hostName
     self.usbWiredStreaming = usbWiredStreaming
     self.streamMicrophone = streamMicrophone
@@ -1284,6 +1369,8 @@ public struct ServiceConfig: Equatable, Sendable {
     self.enableMouse = enableMouse
     self.enableKeyboard = enableKeyboard
     self.enableController = enableController
+    self.globalPrepCmds = globalPrepCmds
+    self.historyDays = historyDays
   }
 
   /// Read the API's answer.
@@ -1339,6 +1426,8 @@ public struct ServiceConfig: Equatable, Sendable {
     enableMouse = string(Key.mouse).map(Self.isTrue) ?? true
     enableKeyboard = string(Key.keyboard).map(Self.isTrue) ?? true
     enableController = string(Key.controller).map(Self.isTrue) ?? true
+    globalPrepCmds = AppPrepCommand.decodeList(string(Key.globalPrepCmds))
+    historyDays = max(int(Key.historyDays) ?? 0, 0)
   }
 
   /// Normalize numeric (`"0"`–`"5"`) or named log levels into canonical strings.
@@ -1393,6 +1482,8 @@ public struct ServiceConfig: Equatable, Sendable {
     public static let mouse = "mouse"
     public static let keyboard = "keyboard"
     public static let controller = "controller"
+    public static let globalPrepCmds = "global_prep_cmd"
+    public static let historyDays = "session_history_ttl_days"
   }
 
   /// Valid range for `port` matching `src/config.cpp`.
@@ -1465,14 +1556,18 @@ extension APIClient {
     try await get("api/history/sessions/active", as: SessionList<ActiveSession>.self).sessions
   }
 
-  /// Historical samples for one session (used to backfill the 60s charts on window open).
-  public func sessionDetail(uuid: String) async throws -> SessionDetail {
-    try await get("api/history/sessions/\(uuid)")
+  /// Historical samples for one session: the last hour's, or with `full` every one the service kept.
+  public func sessionDetail(uuid: String, full: Bool = false) async throws -> SessionDetail {
+    try await get("api/history/sessions/\(uuid)", query: full ? [URLQueryItem(name: "full", value: "1")] : [])
   }
 
   /// The latest streams, newest first. Optionally filtered to one paired device by `clientUUID`.
-  public func recentSessions(limit: Int, clientUUID: String? = nil) async throws -> [SessionSummary] {
+  /// - Parameter offset: How many of the latest to skip.
+  public func recentSessions(limit: Int, offset: Int = 0, clientUUID: String? = nil) async throws -> [SessionSummary] {
     var query = [URLQueryItem(name: "limit", value: String(limit))]
+    if offset > 0 {
+      query.append(URLQueryItem(name: "offset", value: String(offset)))
+    }
     if let clientUUID, !clientUUID.isEmpty {
       query.append(URLQueryItem(name: "client_uuid", value: clientUUID))
     }
@@ -1613,6 +1708,11 @@ extension APIClient {
       throw APIError.malformed
     }
     return resp.status
+  }
+
+  /// The cover devices show for an app, as PNG data (`GET /api/apps/<uuid>/cover`).
+  public func appCover(uuid: String) async throws -> Data {
+    try await getData("api/apps/\(uuid)/cover")
   }
 
   /// Delete an app entry by UUID or configured index (`POST /api/apps/delete`).

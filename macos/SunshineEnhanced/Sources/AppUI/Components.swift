@@ -87,6 +87,7 @@ struct CopyableAddressPill: View {
           .foregroundStyle(copied ? Color.green : Color.secondary)
       }
       .font(.caption)
+      .fixedSize()
       .padding(.horizontal, 9)
       .padding(.vertical, 5)
       .background(.quaternary.opacity(0.65), in: .capsule)
@@ -108,11 +109,56 @@ struct SurfaceCard<Content: View>: View {
     }
     .padding(padding)
     .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
-    .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+    .background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 14))
     .overlay(
-      RoundedRectangle(cornerRadius: 12)
+      RoundedRectangle(cornerRadius: 14)
         .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
     )
+  }
+}
+
+/// A plain button that tints its background under the pointer, for rows and cells that open or
+/// select something.
+struct HoverHighlightButtonStyle: ButtonStyle {
+  var selected = false
+  var cornerRadius: CGFloat = 0
+
+  func makeBody(configuration: Configuration) -> some View {
+    Highlight(configuration: configuration, selected: selected, cornerRadius: cornerRadius)
+  }
+
+  private struct Highlight: View {
+    let configuration: Configuration
+    let selected: Bool
+    let cornerRadius: CGFloat
+    @State private var hovered = false
+
+    private var opacity: Double {
+      if configuration.isPressed { return 0.12 }
+      if selected { return 0.09 }
+      return hovered ? 0.05 : 0
+    }
+
+    var body: some View {
+      configuration.label
+        .contentShape(.rect)
+        .background(Color.primary.opacity(opacity), in: .rect(cornerRadius: cornerRadius))
+        .onHover { hovered = $0 }
+    }
+  }
+}
+
+/// Primary heading for a workspace page.
+struct PageHeading<Actions: View>: View {
+  let title: LocalizedStringKey
+  @ViewBuilder var actions: () -> Actions
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Text(title).font(.system(size: 22, weight: .semibold))
+      Spacer(minLength: 8)
+      actions()
+    }
   }
 }
 
@@ -130,7 +176,8 @@ struct MetricTile: View {
         .font(.callout.weight(.medium))
         .monospacedDigit()
         .lineLimit(1)
-        .truncationMode(.tail)
+        .truncationMode(.middle)
+        .help(value)
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 7)
@@ -222,5 +269,22 @@ struct LoginItemRefusedBanner: View {
         loginItem.registerAgain()
       }
     }
+  }
+}
+
+extension AppModel {
+  /// Confirm from the invoking window, including commands invoked from the menu bar.
+  func requestServiceRestart() {
+    if !streams.isEmpty || isPausedSession || sessionStatus.activeSessions > 0 {
+      let alert = NSAlert()
+      alert.messageText = String(localized: "Restart and end all streams?")
+      alert.informativeText = String(localized: "This disconnects all devices and ends paused sessions.")
+      alert.alertStyle = .warning
+      alert.addButton(withTitle: String(localized: "Cancel"))
+      alert.addButton(withTitle: String(localized: "Restart Service")).hasDestructiveAction = true
+      NSApplication.shared.activate()
+      guard alert.runModal() == .alertSecondButtonReturn else { return }
+    }
+    if phase == .running { restartService() }
   }
 }

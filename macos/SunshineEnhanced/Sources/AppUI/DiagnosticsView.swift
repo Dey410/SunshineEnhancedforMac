@@ -28,6 +28,7 @@ public struct DiagnosticsView: View {
         Picker("Tools", selection: tabBinding) {
           Text("Diagnostics & Network").tag(DiagnosticsTab.doctor)
           Text("Test Toolbox").tag(DiagnosticsTab.toolbox)
+          Text("History").tag(DiagnosticsTab.history)
           Text("Logs").tag(DiagnosticsTab.logs)
         }
         .pickerStyle(.segmented)
@@ -36,7 +37,7 @@ public struct DiagnosticsView: View {
 
         Spacer(minLength: 8)
 
-        if issueCount > 0 {
+        if model.selectedDiagnosticsTab != .doctor && issueCount > 0 {
           Button {
             model.selectedDiagnosticsTab = .doctor
           } label: {
@@ -48,10 +49,6 @@ public struct DiagnosticsView: View {
               .background(Color.orange.opacity(0.13), in: .capsule)
           }
           .buttonStyle(.plain)
-        } else {
-          Label("All checks passed", systemImage: "checkmark.circle.fill")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.green)
         }
       }
       .padding(.horizontal, 20)
@@ -69,6 +66,8 @@ public struct DiagnosticsView: View {
           }
         case .toolbox:
           ToolboxView(model: model)
+        case .history:
+          SessionHistoryView(model: model)
         case .logs:
           LogsView(model: model)
         }
@@ -82,9 +81,13 @@ public struct DiagnosticsView: View {
 enum DoctorSummary {
   @MainActor
   static func desktopAppPresent(in model: AppModel) -> Bool {
-    model.apps.isEmpty || model.apps.contains {
-      $0.name == "Desktop" || $0.name == "桌面" || $0.virtualDisplayLayout == "automatic"
-    }
+    model.appsLoaded && model.hasSystemDesktop
+  }
+
+  @MainActor
+  static func complete(_ model: AppModel) -> Bool {
+    model.phase == .running && model.hostLoaded && !model.hostRefreshFailed && model.appsLoaded && model.logsLoaded &&
+      model.permissions.checksComplete
   }
 
   @MainActor
@@ -107,10 +110,12 @@ enum DoctorSummary {
     let activeFindings = findings ?? LogDiagnostics.analyze(model.logEntries)
     var n = 0
     if model.phase != .running { n += 1 }
-    n += deniedPermissionsCount(in: model)
-    if !audioReady(in: model) { n += 1 }
-    if !desktopAppPresent(in: model) { n += 1 }
-    n += activeFindings.count
+    if model.hostLoaded {
+      n += deniedPermissionsCount(in: model)
+      if !audioReady(in: model) { n += 1 }
+    }
+    if model.appsLoaded && !desktopAppPresent(in: model) { n += 1 }
+    if model.logsLoaded { n += activeFindings.count }
     return n
   }
 }
@@ -122,6 +127,8 @@ private struct DoctorPane: View {
   let openSettingsTab: (SettingsTab) -> Void
 
   @State private var scanning = false
+  @State private var lastCheck: Date?
+  @State private var showComponents: Bool?
   @State private var exporting = false
   @State private var touchHelper = TouchHelperStatus.current()
   @State private var probedPublicIP: String?
@@ -170,12 +177,15 @@ private struct DoctorPane: View {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
             Text("Diagnostics & Network")
-              .font(.title3.weight(.semibold))
+              .font(.system(size: 22, weight: .semibold))
             Text("Inspects log issues, network addresses, ports, and host components.")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
           Spacer(minLength: 8)
+          if let lastCheck {
+            Text(lastCheck, style: .time).font(.caption).foregroundStyle(.secondary)
+          }
           Button {
             exportDiagnostics()
           } label: {
@@ -196,26 +206,29 @@ private struct DoctorPane: View {
           .disabled(scanning)
         }
 
-        // Summary Card
-        SurfaceCard(padding: 14) {
-          HStack(spacing: 12) {
-            Image(systemName: totalProblems == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-              .font(.title2)
-              .foregroundStyle(totalProblems == 0 ? Color.green : Color.orange)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(totalProblems == 0
-                   ? String(localized: "All checks passed")
-                   : String(localized: "\(totalProblems) items need attention"))
-                .font(.headline)
-              Text(totalProblems == 0
-                   ? String(localized: "This Mac is properly configured for low-latency streaming.")
-                   : String(localized: "Use the quick actions below to resolve each item."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
+        let complete = DoctorSummary.complete(model)
+        let issues = totalProblems
+        HStack(spacing: 12) {
+          if issues > 0 {
+            Label("\(issues) items need attention", systemImage: "exclamationmark.triangle.fill")
+              .foregroundStyle(.orange)
+          } else if !complete || scanning {
+            Label("Checks incomplete", systemImage: "questionmark.circle")
+              .foregroundStyle(.secondary)
+          } else {
+            Label("Host checks passed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+          }
+          Spacer()
+          if !model.hostLoaded && model.phase == .running {
+            Text("Host status unavailable").font(.callout)
+          } else if model.appsLoaded && !desktopAppPresent {
+            Button("Restore Desktop") { Task { await model.restoreSystemDesktopApp() } }
           }
         }
+        .font(.headline)
+        .padding(14)
+        .background((issues > 0 ? Color.orange : complete ? Color.green : Color.secondary).opacity(0.09),
+                    in: .rect(cornerRadius: 12))
 
         // Local Log Analysis
         VStack(alignment: .leading, spacing: 8) {
@@ -233,7 +246,9 @@ private struct DoctorPane: View {
           .padding(.horizontal, 2)
 
           SurfaceCard(padding: 0) {
-            if logFindings.isEmpty {
+            if !model.logsLoaded {
+              Text("Logs unavailable").foregroundStyle(.secondary).padding(14)
+            } else if logFindings.isEmpty {
               HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill")
                   .foregroundStyle(.green)
@@ -377,13 +392,10 @@ private struct DoctorPane: View {
           }
         }
 
-        // System Components
-        VStack(alignment: .leading, spacing: 8) {
-          Text("System Components")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 2)
-
+        DisclosureGroup(isExpanded: Binding(
+          get: { showComponents ?? (!complete || issues > 0 || model.audioDrivers.needsUpdate) },
+          set: { showComponents = $0 }
+        )) {
           SurfaceCard(padding: 0) {
             checkRow(title: "Streaming Service", ok: model.phase == .running,
                      status: model.phase == .running ? String(localized: "Running") : model.summary.short) {
@@ -391,35 +403,37 @@ private struct DoctorPane: View {
                 Button("Start Service") { model.startService() }.controlSize(.small)
               }
             }
-            Divider().padding(.leading, 14)
-            checkRow(
-              title: "macOS Permissions",
-              ok: deniedPermissionsCount == 0 && model.permissions.screenRecording == .granted,
-              status: deniedPermissionsCount > 0
-                ? String(localized: "\(deniedPermissionsCount) Not Allowed")
-                : (model.permissions.screenRecording == .granted ? String(localized: "Allowed") : String(localized: "Unknown")),
-              neutral: deniedPermissionsCount == 0 && model.permissions.screenRecording != .granted
-            ) {
-              Button("Permissions…") { openSettingsTab(.privacy) }.controlSize(.small)
-            }
-            Divider().padding(.leading, 14)
-            checkRow(
-              title: "Virtual Audio Drivers",
-              ok: audioReady && !model.audioDrivers.needsUpdate,
-              status: !audioReady
-                ? String(localized: "Not Installed")
-                : (model.audioDrivers.needsUpdate ? String(localized: "Update Available") : String(localized: "Installed")),
-              neutral: audioReady && model.audioDrivers.needsUpdate
-            ) {
-              if !audioReady || model.audioDrivers.needsUpdate {
-                if AudioDriverStatus.hasBundledDrivers() {
-                  Button(audioReady ? String(localized: "Update Drivers…") : String(localized: "Install Drivers…")) {
-                    Task { await model.installBundledAudioDrivers() }
+            if model.hostLoaded {
+              Divider().padding(.leading, 14)
+              checkRow(
+                title: "macOS Permissions",
+                ok: deniedPermissionsCount == 0 && model.permissions.checksComplete,
+                status: deniedPermissionsCount > 0
+                  ? String(localized: "\(deniedPermissionsCount) Not Allowed")
+                  : (model.permissions.checksComplete ? String(localized: "Allowed") : String(localized: "Unknown")),
+                neutral: deniedPermissionsCount == 0 && !model.permissions.checksComplete
+              ) {
+                Button("Permissions…") { openSettingsTab(.privacy) }.controlSize(.small)
+              }
+              Divider().padding(.leading, 14)
+              checkRow(
+                title: "Virtual Audio Drivers",
+                ok: audioReady && !model.audioDrivers.needsUpdate,
+                status: !audioReady
+                  ? String(localized: "Not Installed")
+                  : (model.audioDrivers.needsUpdate ? String(localized: "Update Available") : String(localized: "Installed")),
+                neutral: audioReady && model.audioDrivers.needsUpdate
+              ) {
+                if !audioReady || model.audioDrivers.needsUpdate {
+                  if AudioDriverStatus.hasBundledDrivers() {
+                    Button(audioReady ? String(localized: "Update Drivers…") : String(localized: "Install Drivers…")) {
+                      Task { await model.installBundledAudioDrivers() }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.installingAudioDrivers)
+                  } else {
+                    Button("Open Settings…") { openSettingsTab(.audio) }.controlSize(.small)
                   }
-                  .controlSize(.small)
-                  .disabled(model.installingAudioDrivers)
-                } else {
-                  Button("Open Settings…") { openSettingsTab(.audio) }.controlSize(.small)
                 }
               }
             }
@@ -431,8 +445,10 @@ private struct DoctorPane: View {
             }
             Divider().padding(.leading, 14)
             checkRow(title: "Built-in Desktop Entry", ok: desktopAppPresent,
-                     status: desktopAppPresent ? String(localized: "In apps.json") : String(localized: "Not in apps.json")) {
-              if !desktopAppPresent, model.phase == .running {
+                     status: !model.appsLoaded ? String(localized: "Unknown") :
+                       desktopAppPresent ? String(localized: "In apps.json") : String(localized: "Not in apps.json"),
+                     neutral: !model.appsLoaded) {
+              if model.appsLoaded, !desktopAppPresent, model.phase == .running {
                 Button("Restore") {
                   Task { await model.restoreSystemDesktopApp() }
                 }
@@ -440,6 +456,8 @@ private struct DoctorPane: View {
               }
             }
           }
+        } label: {
+          Text("System Components").font(.headline)
         }
       }
       .padding(.horizontal, 24)
@@ -447,19 +465,21 @@ private struct DoctorPane: View {
     }
     .task {
       touchHelper = TouchHelperStatus.current()
-      if model.phase == .running, model.logEntries.isEmpty {
+      if model.phase == .running, !model.logsLoaded {
         await model.refreshLogs()
       }
     }
   }
 
   private func runCheck() {
+    showComponents = nil
     scanning = true
     touchHelper = TouchHelperStatus.current()
     Task {
       await model.refreshPermissions()
       await model.refresh(full: true)
       await model.refreshLogs()
+      lastCheck = Date()
       scanning = false
     }
   }
@@ -564,7 +584,7 @@ private struct DoctorPane: View {
       Button("Apps") { model.selectedPage = .apps }.controlSize(.small)
     case .restartService:
       if model.canControlService {
-        Button("Restart Service") { model.restartService() }.controlSize(.small)
+        Button("Restart Service") { model.requestServiceRestart() }.controlSize(.small)
       }
     }
   }

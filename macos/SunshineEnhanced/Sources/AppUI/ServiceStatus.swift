@@ -37,6 +37,24 @@ public enum ServicePhase: Equatable, Sendable {
   }
 }
 
+extension AppModel {
+  /// The one line that says how this Mac is doing, on Home and in the menu bar panel: "Ready to
+  /// Connect" only when a paired device could start a stream now.
+  var readiness: (text: String, tone: StatusSummary.Tone) {
+    let summary = summary
+    switch summary.tone {
+    case .streaming:
+      return (String(localized: "Streaming"), .streaming)
+    case .running where hostLoaded && permissions.screenRecording == .granted && !clients.isEmpty:
+      return (String(localized: "Ready to Connect"), .running)
+    case .running where permissions.screenRecording == .denied:
+      return (String(localized: "Screen recording required"), .busy)
+    default:
+      return (summary.short, summary.tone)
+    }
+  }
+}
+
 /// What the app says about the service: in the toolbar, on Home and in the menu bar.
 public struct StatusSummary: Equatable, Sendable {
   /// The colour and icon family.

@@ -10,17 +10,29 @@ public struct ArrangementDiagram: View {
     case replace
   }
 
+  public enum Size: Sendable {
+    /// In its own tinted box, beside text.
+    case compact
+    case regular
+    /// On Home's stage, where the displays stand on one line.
+    case large
+  }
+
   let mode: Mode
-  var compact: Bool = false
+  var size: Size = .regular
   var edge: DisplayEdge = .right
   var physicalLabel: String? = nil
   var clientLabel: String = "iPad"
   var standby: Bool = false
+  var onMove: ((DisplayEdge) -> Void)?
+  @GestureState private var dragOffset: CGSize = .zero
 
-  public init(mode: Mode, compact: Bool = false, edge: DisplayEdge = .right,
-              physicalLabel: String? = nil, clientLabel: String = "iPad", standby: Bool = false) {
+  public init(mode: Mode, size: Size = .regular, edge: DisplayEdge = .right,
+              physicalLabel: String? = nil, clientLabel: String = "iPad", standby: Bool = false,
+              onMove: ((DisplayEdge) -> Void)? = nil) {
+    self.onMove = onMove
     self.mode = mode
-    self.compact = compact
+    self.size = size
     self.edge = edge
     self.physicalLabel = physicalLabel
     self.clientLabel = clientLabel
@@ -31,18 +43,27 @@ public struct ArrangementDiagram: View {
     mode == .extend && (edge == .above || edge == .below)
   }
 
+  private var compact: Bool { size == .compact }
+
   private var macSize: CGSize {
-    if isVertical {
-      return compact ? CGSize(width: 98, height: 60) : CGSize(width: 132, height: 80)
+    switch size {
+    case .compact: isVertical ? CGSize(width: 98, height: 60) : CGSize(width: 112, height: 70)
+    case .regular: isVertical ? CGSize(width: 132, height: 80) : CGSize(width: 152, height: 94)
+    case .large: isVertical ? CGSize(width: 122, height: 74) : CGSize(width: 204, height: 124)
     }
-    return compact ? CGSize(width: 112, height: 70) : CGSize(width: 152, height: 94)
   }
 
   private var ipadSize: CGSize {
-    if isVertical {
-      return compact ? CGSize(width: 72, height: 50) : CGSize(width: 96, height: 64)
+    switch size {
+    case .compact: isVertical ? CGSize(width: 72, height: 50) : CGSize(width: 78, height: 56)
+    case .regular: isVertical ? CGSize(width: 96, height: 64) : CGSize(width: 106, height: 76)
+    case .large: isVertical ? CGSize(width: 82, height: 60) : CGSize(width: 132, height: 96)
     }
-    return compact ? CGSize(width: 78, height: 56) : CGSize(width: 106, height: 76)
+  }
+
+  /// On the stage a long name ends at its display's edge rather than pushing the other one away.
+  private func labelWidth(_ display: CGSize) -> CGFloat? {
+    size == .large && !isVertical ? display.width : nil
   }
 
   public var body: some View {
@@ -59,7 +80,7 @@ public struct ArrangementDiagram: View {
           }
         }
       } else {
-        HStack(alignment: .center, spacing: spacing) {
+        HStack(alignment: size == .large ? .bottom : .center, spacing: spacing) {
           if mode == .extend && edge == .left {
             ipadDisplay
             physicalDisplay
@@ -70,10 +91,10 @@ public struct ArrangementDiagram: View {
         }
       }
     }
-    .padding(.vertical, compact ? 14 : 18)
+    .padding(.vertical, size == .large ? 0 : compact ? 14 : 18)
     .padding(.horizontal, compact ? 12 : 18)
     .frame(maxWidth: .infinity)
-    .background(.quaternary.opacity(0.38), in: .rect(cornerRadius: 10))
+    .background(.quaternary.opacity(compact ? 0.38 : 0), in: .rect(cornerRadius: 10))
     .animation(.spring(duration: 0.25, bounce: 0.15), value: edge)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(mode == .replace
@@ -109,6 +130,7 @@ public struct ArrangementDiagram: View {
           .font(.caption2)
           .foregroundStyle(.secondary)
           .lineLimit(1)
+          .frame(maxWidth: labelWidth(macSize))
       } else {
         Text("Display")
           .font(.caption2)
@@ -117,7 +139,27 @@ public struct ArrangementDiagram: View {
     }
   }
 
-  private var ipadDisplay: some View {
+  @ViewBuilder private var ipadDisplay: some View {
+    if let onMove, mode == .extend {
+      tablet.offset(dragOffset)
+        .zIndex(1)
+        .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+          .updating($dragOffset) { drag, offset, _ in offset = drag.translation }
+          .onEnded { drag in
+            let delta = drag.translation
+            let h = (macSize.width + ipadSize.width) / 2 + 12
+            let v = (macSize.height + ipadSize.height) / 2 + 32
+            let x = delta.width + (edge == .left ? -h : edge == .right ? h : 0)
+            let y = delta.height + (edge == .above ? -v : edge == .below ? v : 0)
+            guard max(abs(x), abs(y)) > 24 else { return }
+            onMove(abs(x) > abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .above : .below))
+          })
+    } else {
+      tablet
+    }
+  }
+
+  private var tablet: some View {
     VStack(spacing: 5) {
       displayBezel(
         size: ipadSize,
@@ -132,6 +174,7 @@ public struct ArrangementDiagram: View {
         .font(.caption2.weight(standby ? .regular : .semibold))
         .foregroundStyle(standby ? Color.secondary : Color.accentColor)
         .lineLimit(1)
+        .frame(maxWidth: labelWidth(ipadSize))
     }
   }
 

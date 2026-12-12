@@ -63,22 +63,30 @@ public struct CommandPaletteSheet: View {
                   subtitle: String(localized: "Host status, active streams, and readiness"),
                   symbol: "house", shortcut: "⌘1", keywords: "home status host 主页 状态 串流 主机",
                   action: { model.selectedPage = .home }),
+      PaletteItem(id: "page-displays", category: .pages, title: String(localized: "Displays"),
+                  subtitle: String(localized: "Desktop Arrangement"),
+                  symbol: "display.2", shortcut: "⌘2", keywords: "desktop extend replace layout display arrangement 桌面 扩展 替换 屏幕排列",
+                  action: { model.selectedPage = .displays }),
       PaletteItem(id: "page-apps", category: .pages, title: String(localized: "Apps"),
-                  subtitle: String(localized: "Desktop arrangement and streaming app library"),
-                  symbol: "square.grid.2x2", shortcut: "⌘2", keywords: "apps library scan games desktop extend replace display arrangement 应用 桌面 扩展 替换 屏幕排列",
+                  subtitle: String(localized: "Streaming app library"),
+                  symbol: "square.grid.2x2", shortcut: "⌘3", keywords: "apps library scan games 应用 游戏",
                   action: { model.selectedPage = .apps }),
       PaletteItem(id: "page-devices", category: .pages, title: String(localized: "Devices"),
                   subtitle: String(localized: "Manage paired iPads and per-device permissions"),
-                  symbol: "ipad.landscape", shortcut: "⌘3", keywords: "devices clients ipad unpair 设备 客户端 配对 权限",
+                  symbol: "ipad.landscape", shortcut: "⌘4", keywords: "devices clients ipad unpair 设备 客户端 配对 权限",
                   action: { model.selectedPage = .devices }),
       PaletteItem(id: "page-doctor", category: .pages, title: String(localized: "Diagnostics & Network"),
                   subtitle: String(localized: "Log diagnostics, host addresses, ports, and component checks"),
-                  symbol: "stethoscope", shortcut: "⌘4", keywords: "doctor health check diagnostics network ip ipv6 ports upnp lan wan 诊断 网络 端口 检查",
+                  symbol: "stethoscope", shortcut: "⌘5", keywords: "doctor health check diagnostics network ip ipv6 ports upnp lan wan 诊断 网络 端口 检查",
                   action: { model.openDiagnostics(.doctor) }),
       PaletteItem(id: "page-toolbox", category: .pages, title: String(localized: "Test Toolbox"),
                   subtitle: String(localized: "Latency clock, touch pad, frame pacing, and mic monitor"),
                   symbol: "wrench.and.screwdriver", keywords: "toolbox latency clock pencil mic pacing sync 工具箱 延迟 触控 压感 麦克风 帧率",
                   action: { model.openDiagnostics(.toolbox) }),
+      PaletteItem(id: "page-history", category: .pages, title: String(localized: "History"),
+                  subtitle: String(localized: "Every past stream, by day and device"),
+                  symbol: "clock.arrow.circlepath", keywords: "history sessions streams past 历史 记录 串流",
+                  action: { model.openHistory() }),
       PaletteItem(id: "page-logs", category: .pages, title: String(localized: "Logs"),
                   subtitle: String(localized: "Filter live service logs and export ZIP"),
                   symbol: "doc.text.magnifyingglass", keywords: "logs export zip debug 日志 导出 调试",
@@ -111,16 +119,6 @@ public struct CommandPaletteSheet: View {
                       .deletingLastPathComponent()
                     try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(configDir)
-                  }),
-
-      PaletteItem(id: "act-web-ui", category: .actions, title: String(localized: "Open Web UI"),
-                  subtitle: String(localized: "Open advanced Sunshine settings in your browser"),
-                  symbol: "safari", keywords: "web ui browser localhost 47990 advanced 网页 管理界面 浏览器 高级",
-                  action: {
-                    let port = (model.config?.basePort ?? 47989) + 1
-                    if let url = URL(string: "https://127.0.0.1:\(port)") {
-                      NSWorkspace.shared.open(url)
-                    }
                   }),
 
       // Settings Tabs
@@ -156,7 +154,7 @@ public struct CommandPaletteSheet: View {
           subtitle: String(localized: "Restart the background streaming service"),
           symbol: "arrow.clockwise",
           keywords: "restart service 重启 服务",
-          action: { model.restartService() }
+          action: { model.requestServiceRestart() }
         ), at: insertIndex)
       } else if !model.phase.isBusy {
         items.insert(PaletteItem(

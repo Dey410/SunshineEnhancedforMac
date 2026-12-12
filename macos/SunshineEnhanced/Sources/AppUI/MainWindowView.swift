@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A page of the main window, picked in the toolbar.
 public enum Page: String, CaseIterable, Identifiable, Sendable {
-  case home, apps, devices, logs
+  case home, displays, apps, devices, logs
 
   public var id: String { rawValue }
 
@@ -10,6 +10,7 @@ public enum Page: String, CaseIterable, Identifiable, Sendable {
   public var titleKey: String {
     switch self {
     case .home: "Home"
+    case .displays: "Displays"
     case .apps: "Apps"
     case .devices: "Devices"
     case .logs: "Tools"
@@ -25,6 +26,7 @@ public enum Page: String, CaseIterable, Identifiable, Sendable {
   public var symbol: String {
     switch self {
     case .home: "house"
+    case .displays: "display.2"
     case .apps: "square.grid.2x2"
     case .devices: "ipad.landscape"
     case .logs: "wrench.and.screwdriver"
@@ -69,6 +71,8 @@ public struct MainWindowView: View {
       switch model.selectedPage {
       case .home:
         HomeView(model: model, loginItem: loginItem)
+      case .displays:
+        DisplaysView(model: model)
       case .apps:
         AppsView(model: model)
       case .devices:
@@ -78,6 +82,7 @@ public struct MainWindowView: View {
       }
     }
     .frame(minWidth: 820, minHeight: 560)
+    .background(Color(nsColor: .windowBackgroundColor))
     .toolbar {
       ToolbarItem(placement: .principal) {
         Picker("Page", selection: pageBinding) {
@@ -90,12 +95,12 @@ public struct MainWindowView: View {
         .labelsHidden()
       }
       ToolbarItemGroup(placement: .primaryAction) {
-        let summary = model.summary
-        let statusTooltip = "\(summary.title) · \(summary.detail)"
-        StatusDot(tone: summary.tone, size: 8)
-          .padding(.horizontal, 6)
-          .accessibilityLabel(Text(verbatim: summary.title))
-          .help(statusTooltip)
+        if model.selectedPage != .home {
+          StatusDot(tone: model.summary.tone, size: 8)
+            .padding(.horizontal, 6)
+            .accessibilityLabel(Text(verbatim: model.summary.title))
+            .help(model.summary.title)
+        }
         Button {
           model.commandPalettePresented = true
         } label: {

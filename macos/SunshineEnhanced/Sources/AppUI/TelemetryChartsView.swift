@@ -7,21 +7,7 @@ import SwiftUI
 struct TelemetryChartsView: View {
   let stream: ActiveSession
   let samples: [SessionSample]
-  var hostStats: HostStats = HostStats()
-
-  private var hostLoadText: String? {
-    var parts: [String] = []
-    if hostStats.cpuPercent >= 0 {
-      parts.append("CPU \(Int(hostStats.cpuPercent.rounded()))%")
-    }
-    if hostStats.gpuPercent >= 0 {
-      parts.append("GPU \(Int(hostStats.gpuPercent.rounded()))%")
-    }
-    if hostStats.ramPercent >= 0 {
-      parts.append("RAM \(Int(hostStats.ramPercent.rounded()))%")
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
+  @State private var hoveredSeconds: Double?
 
   private var effectiveSamples: [SessionSample] {
     if !samples.isEmpty {
@@ -43,8 +29,9 @@ struct TelemetryChartsView: View {
   }
 
   var body: some View {
-    let points = effectiveSamples
-    let latestTime = points.last?.timestamp ?? Date()
+    let series = effectiveSamples
+    let latestTime = series.last?.timestamp ?? Date()
+    let points = series.filter { latestTime.timeIntervalSince($0.timestamp) <= 60 }
     let fpsPoints = points.map { TelemetryPoint(secondsAgo: $0.timestamp.timeIntervalSince(latestTime), value: $0.actualFps) }
     let bitratePoints = points.map { TelemetryPoint(secondsAgo: $0.timestamp.timeIntervalSince(latestTime), value: $0.actualBitrateKbps / 1000.0) }
     let latencyPoints = points.compactMap { sample -> TelemetryPoint? in
@@ -63,47 +50,37 @@ struct TelemetryChartsView: View {
     let maxLatency = latencyPoints.map(\.value).max() ?? 8
     let latencyUpper = max(10, ceil((maxLatency * 1.35) / 2.0) * 2.0)
 
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(alignment: .top, spacing: showLatency ? 12 : 18) {
+    HStack(spacing: 0) {
+      MetricSparkChart(
+        title: "Frame Rate",
+        unit: "fps",
+        points: fpsPoints,
+        yDomain: fpsLower...fpsUpper,
+        referenceValue: targetFps,
+        decimals: 1, tint: .blue, hoveredSeconds: $hoveredSeconds
+      )
+      Divider()
+      MetricSparkChart(
+        title: "Bitrate",
+        unit: "Mbps",
+        points: bitratePoints,
+        yDomain: 0...bitrateUpper,
+        referenceValue: nil,
+        decimals: 1, tint: .purple, hoveredSeconds: $hoveredSeconds
+      )
+      if showLatency {
+        Divider()
         MetricSparkChart(
-          title: "Frame Rate",
-          unit: "fps",
-          points: fpsPoints,
-          yDomain: fpsLower...fpsUpper,
-          referenceValue: targetFps,
-          decimals: 0
-        )
-        MetricSparkChart(
-          title: "Bitrate",
-          unit: "Mbps",
-          points: bitratePoints,
-          yDomain: 0...bitrateUpper,
+          title: "Host Latency",
+          unit: "ms",
+          points: latencyPoints,
+          yDomain: 0...latencyUpper,
           referenceValue: nil,
-          decimals: 1
+          decimals: 1, tint: .teal, hoveredSeconds: $hoveredSeconds
         )
-        if showLatency {
-          MetricSparkChart(
-            title: "Host Latency",
-            unit: "ms",
-            points: latencyPoints,
-            yDomain: 0...latencyUpper,
-            referenceValue: nil,
-            decimals: 1
-          )
-        }
-      }
-      if let hostLoadText {
-        HStack(spacing: 6) {
-          Text("Mac Load")
-            .foregroundStyle(.tertiary)
-          Text(verbatim: hostLoadText)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-          Spacer()
-        }
-        .font(.caption2)
       }
     }
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 
@@ -120,7 +97,8 @@ private struct MetricSparkChart: View {
   let yDomain: ClosedRange<Double>
   let referenceValue: Double?
   let decimals: Int
-  @State private var hoveredSeconds: Double?
+  let tint: Color
+  @Binding var hoveredSeconds: Double?
 
   private var currentVal: Double { points.last?.value ?? 0 }
   private var minVal: Double { points.map(\.value).min() ?? 0 }
@@ -137,34 +115,26 @@ private struct MetricSparkChart: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(title)
-          .font(.caption.weight(.semibold))
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        HStack(alignment: .firstTextBaseline, spacing: 2) {
-          Text(verbatim: format(hoveredPoint?.value ?? currentVal))
-            .font(.callout.weight(.semibold))
-            .monospacedDigit()
-          Text(verbatim: unit)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+      HStack(spacing: 6) {
+        Circle().fill(tint).frame(width: 7, height: 7)
+        Text(title).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+        Spacer()
+        if let referenceValue {
+          Text("Target \(Int(referenceValue))").font(.caption).foregroundStyle(.secondary)
         }
-        .fixedSize()
       }
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text(verbatim: format(hoveredPoint?.value ?? currentVal))
+          .font(.system(size: 24, weight: .semibold, design: .rounded)).monospacedDigit()
+        Text(verbatim: unit).font(.callout).foregroundStyle(.secondary)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
 
       Chart {
         if let referenceValue {
           RuleMark(y: .value("Target", referenceValue))
             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             .foregroundStyle(.secondary.opacity(0.45))
-            .annotation(position: .top, alignment: .leading, spacing: 2) {
-              Text(verbatim: format(referenceValue))
-                .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-                .padding(.leading, 4)
-            }
         }
         ForEach(points) { point in
           AreaMark(
@@ -172,9 +142,9 @@ private struct MetricSparkChart: View {
             yStart: .value("Baseline", yDomain.lowerBound),
             yEnd: .value("Value", max(yDomain.lowerBound, min(yDomain.upperBound, point.value)))
           )
-          .interpolationMethod(.catmullRom)
+          .interpolationMethod(.linear)
           .foregroundStyle(
-            LinearGradient(colors: [Color.accentColor.opacity(0.24), Color.accentColor.opacity(0.02)],
+            LinearGradient(colors: [tint.opacity(0.24), tint.opacity(0.02)],
                            startPoint: .top, endPoint: .bottom)
           )
 
@@ -182,9 +152,9 @@ private struct MetricSparkChart: View {
             x: .value("Time", point.secondsAgo),
             y: .value("Value", max(yDomain.lowerBound, min(yDomain.upperBound, point.value)))
           )
-          .interpolationMethod(.catmullRom)
+          .interpolationMethod(.linear)
           .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-          .foregroundStyle(Color.accentColor)
+          .foregroundStyle(tint)
         }
         if let hoveredPoint {
           RuleMark(x: .value("Hover", hoveredPoint.secondsAgo))
@@ -193,7 +163,7 @@ private struct MetricSparkChart: View {
           PointMark(x: .value("Hover", hoveredPoint.secondsAgo),
                     y: .value("Value", max(yDomain.lowerBound, min(yDomain.upperBound, hoveredPoint.value))))
             .symbolSize(24)
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(tint)
         }
       }
       .chartXScale(domain: -60...0)
@@ -233,10 +203,8 @@ private struct MetricSparkChart: View {
             }
         }
       }
-      .frame(height: 80)
-      .padding(.horizontal, 4)
-      .padding(.vertical, 4)
-      .background(.quaternary.opacity(0.32), in: .rect(cornerRadius: 8))
+      .frame(height: 56)
+      .padding(.vertical, 2)
       .clipped()
 
       HStack(spacing: 4) {
@@ -249,8 +217,10 @@ private struct MetricSparkChart: View {
         Text("Now")
       }
       .font(.caption2)
-      .foregroundStyle(.tertiary)
+      .foregroundStyle(.secondary)
     }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
     .frame(maxWidth: .infinity)
   }
 }

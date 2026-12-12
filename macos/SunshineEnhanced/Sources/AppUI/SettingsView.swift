@@ -65,7 +65,7 @@ private struct RestartNeededSettingsBanner: View {
       Spacer(minLength: 8)
       if model.canControlService {
         Button("Restart Service") {
-          model.restartService()
+          model.requestServiceRestart()
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
@@ -111,6 +111,8 @@ struct GeneralSettings: View {
   let model: AppModel
   let loginItem: LoginItem
   @AppStorage("showInMenuBar") private var showInMenuBar = true
+  @AppStorage(PairingNotifier.streamNotificationsKey) private var notifyStreamActivity = true
+  @State private var notificationsDenied = false
   @State private var hostNameDraft = ""
   @State private var loadedHostName = false
 
@@ -206,6 +208,26 @@ struct GeneralSettings: View {
         }
       }
 
+      Section("Notifications") {
+        Toggle(isOn: $notifyStreamActivity) {
+          Text("Streaming Starts and Ends")
+          Text("Shows which device connected, and how long it streamed.")
+        }
+        if notifyStreamActivity, notificationsDenied {
+          HStack {
+            Text("Notifications for this app are turned off in System Settings.")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Open Settings…") {
+              if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+              }
+            }
+          }
+        }
+      }
+
       Section("About") {
         HStack(spacing: 14) {
           Image(nsImage: NSApp.applicationIconImage)
@@ -298,7 +320,9 @@ struct GeneralSettings: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       loginItem.refresh()
+      Task { notificationsDenied = await PairingNotifier.deniedInSystemSettings() }
     }
+    .task { notificationsDenied = await PairingNotifier.deniedInSystemSettings() }
   }
 
   private func applyHostName() {
@@ -308,14 +332,62 @@ struct GeneralSettings: View {
   }
 }
 
+private struct VirtualDisplayControls: View {
+  let model: AppModel
+  private static let scalePresets = [100, 125, 150, 175, 200, 250, 300]
+  private static let pauseTimeoutPresets = [1800, 7200, 28800, 0]
+
+  var body: some View {
+    let cfg = model.config ?? ServiceConfig()
+    let disabled = model.phase != .running || !model.hostLoaded
+    Picker("Default UI Scale", selection: Binding(
+      get: { cfg.virtualDisplayScale < 0 ? -1 : max(cfg.virtualDisplayScale, 100) },
+      set: { val in Task { await model.setDefaultScale(val) } }
+    )) {
+      Text("Auto").tag(-1)
+      ForEach(Self.scalePresets, id: \.self) { pct in
+        Text(verbatim: "\(pct)%").tag(pct)
+      }
+      if cfg.virtualDisplayScale >= 100, !Self.scalePresets.contains(cfg.virtualDisplayScale) {
+        Text(verbatim: "\(cfg.virtualDisplayScale)%").tag(cfg.virtualDisplayScale)
+      }
+    }
+    .disabled(disabled)
+
+    Toggle(isOn: Binding(
+      get: { cfg.keepVirtualDisplayWhilePaused },
+      set: { val in Task { await model.setKeepVirtualDisplayWhilePaused(val) } }
+    )) {
+      Text("Keep Display While Paused")
+      Text("Keeps the virtual display active if VoidLink moves to the background.")
+    }
+    .disabled(disabled)
+
+    if cfg.keepVirtualDisplayWhilePaused {
+      Picker("Auto-Remove After", selection: Binding(
+        get: { cfg.pausedVirtualDisplayTimeoutSecs },
+        set: { secs in Task { await model.setPausedVirtualDisplayTimeout(secs) } }
+      )) {
+        Text("30 min").tag(1800)
+        Text("2 hours").tag(7200)
+        Text("8 hours").tag(28800)
+        Text("Never").tag(0)
+        if !Self.pauseTimeoutPresets.contains(cfg.pausedVirtualDisplayTimeoutSecs) {
+          Text(verbatim: Formatting.duration(Double(cfg.pausedVirtualDisplayTimeoutSecs)))
+            .tag(cfg.pausedVirtualDisplayTimeoutSecs)
+        }
+      }
+      .disabled(disabled)
+    }
+  }
+}
+
 /// Tab 2: Default UI Scale, HEVC/HDR, Max Bitrate, Keep Display While Paused, Touch & Apple Pencil.
 struct DisplaySettings: View {
   let model: AppModel
   @State private var showAdvancedEncoding: Bool
-  private static let scalePresets = [100, 125, 150, 175, 200, 250, 300]
   private static let bitratePresets = [0, 20_000, 30_000, 50_000, 80_000, 100_000, 150_000, 200_000, 300_000, 500_000]
   private static let minFpsPresets = [0, 2, 10, 20, 30, 60]
-  private static let pauseTimeoutPresets = [1800, 7200, 28800, 0]
   private static let isLaptop = MacModel.isLaptop()
   private static let usesVirtualTouchscreen = MacModel.usesVirtualTouchscreen()
 
@@ -331,45 +403,7 @@ struct DisplaySettings: View {
 
     Form {
       Section("Virtual Display") {
-        Picker("Default UI Scale", selection: Binding(
-          get: { cfg.virtualDisplayScale < 0 ? -1 : max(cfg.virtualDisplayScale, 100) },
-          set: { val in Task { await model.setDefaultScale(val) } }
-        )) {
-          Text("Auto").tag(-1)
-          ForEach(Self.scalePresets, id: \.self) { pct in
-            Text(verbatim: "\(pct)%").tag(pct)
-          }
-          if cfg.virtualDisplayScale >= 100, !Self.scalePresets.contains(cfg.virtualDisplayScale) {
-            Text(verbatim: "\(cfg.virtualDisplayScale)%").tag(cfg.virtualDisplayScale)
-          }
-        }
-        .disabled(disabled)
-
-        Toggle(isOn: Binding(
-          get: { cfg.keepVirtualDisplayWhilePaused },
-          set: { val in Task { await model.setKeepVirtualDisplayWhilePaused(val) } }
-        )) {
-          Text("Keep Display While Paused")
-          Text("Keeps the virtual display active if VoidLink moves to the background.")
-        }
-        .disabled(disabled)
-
-        if cfg.keepVirtualDisplayWhilePaused {
-          Picker("Auto-Remove After", selection: Binding(
-            get: { cfg.pausedVirtualDisplayTimeoutSecs },
-            set: { secs in Task { await model.setPausedVirtualDisplayTimeout(secs) } }
-          )) {
-            Text("30 min").tag(1800)
-            Text("2 hours").tag(7200)
-            Text("8 hours").tag(28800)
-            Text("Never").tag(0)
-            if !Self.pauseTimeoutPresets.contains(cfg.pausedVirtualDisplayTimeoutSecs) {
-              Text(verbatim: Formatting.duration(Double(cfg.pausedVirtualDisplayTimeoutSecs)))
-                .tag(cfg.pausedVirtualDisplayTimeoutSecs)
-            }
-          }
-          .disabled(disabled)
-        }
+        VirtualDisplayControls(model: model)
 
         if Self.isLaptop {
           Toggle(isOn: Binding(
@@ -510,10 +544,6 @@ struct DisplaySettings: View {
             Toggle("Keyboard", isOn: Binding(
               get: { cfg.enableKeyboard },
               set: { val in Task { await model.setEnableKeyboard(val) } }
-            ))
-            Toggle("Controller", isOn: Binding(
-              get: { cfg.enableController },
-              set: { val in Task { await model.setEnableController(val) } }
             ))
           }
           .toggleStyle(.checkbox)
@@ -954,7 +984,7 @@ struct PrivacyMoreSettings: View {
         if model.canControlService {
           LabeledContent("Service") {
             Button("Restart Service") {
-              model.restartService()
+              model.requestServiceRestart()
             }
             .disabled(model.phase != .running)
           }
@@ -967,15 +997,6 @@ struct PrivacyMoreSettings: View {
             try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
             NSWorkspace.shared.open(configDir)
           }
-        }
-
-        LabeledContent("Web Interface") {
-          Button("Open Web UI…") {
-            if let url = URL(string: "https://127.0.0.1:\(cfg.basePort + 1)") {
-              NSWorkspace.shared.open(url)
-            }
-          }
-          .disabled(model.phase != .running)
         }
       }
     }

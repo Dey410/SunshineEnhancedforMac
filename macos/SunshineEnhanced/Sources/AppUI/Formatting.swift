@@ -128,6 +128,51 @@ public enum Formatting {
     }
   }
 
+  /// The time of day, such as `9:41 AM`.
+  public static func time(_ date: Date, calendar: Calendar = .current, locale: Locale = AppLanguage.locale) -> String {
+    format(date, template: "jmm", calendar: calendar, locale: locale)
+  }
+
+  /// A day as a heading: today, yesterday, or its date.
+  public static func day(_ date: Date, now: Date = Date(), calendar: Calendar = .current,
+                         locale: Locale = AppLanguage.locale) -> String {
+    if calendar.isDate(date, inSameDayAs: now) {
+      return String(localized: "Today")
+    }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+      return String(localized: "Yesterday")
+    }
+    let sameYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+    return format(date, template: sameYear ? "MMMdEEE" : "yMMMd", calendar: calendar, locale: locale)
+  }
+
+  /// A day in as few characters as a chart's axis needs, such as `12/10`.
+  public static func shortDay(_ date: Date, calendar: Calendar = .current, locale: Locale = AppLanguage.locale) -> String {
+    format(date, template: "Md", calendar: calendar, locale: locale)
+  }
+
+  /// When a stream started and ended, such as `11:20 – 11:26 PM`.
+  public static func timeRange(_ start: Date, _ end: Date, calendar: Calendar = .current,
+                               locale: Locale = AppLanguage.locale) -> String {
+    let times = [start, end].map { time($0, calendar: calendar, locale: locale) }
+    guard times[0] != times[1] else { return times[0] }
+    // Across midnight the interval formatter adds both dates, which the list already groups by.
+    guard calendar.isDate(start, inSameDayAs: end) else { return times.joined(separator: " – ") }
+    let formatter = DateIntervalFormatter()
+    formatter.locale = locale
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.dateTemplate = "jmm"
+    return formatter.string(from: start, to: end)
+  }
+
+  /// What a stream showed: how a desktop was laid out, or the app's name.
+  public static func shown(app: String, layout raw: String) -> String? {
+    let isDesktop = app.isEmpty || app.hasPrefix("Desktop") || app.hasPrefix("桌面")
+    if isDesktop, let layout = layout(raw) { return layout }
+    return app.isEmpty ? nil : app
+  }
+
   private static func format(_ date: Date, template: String, calendar: Calendar, locale: Locale) -> String {
     let formatter = DateFormatter()
     formatter.locale = locale

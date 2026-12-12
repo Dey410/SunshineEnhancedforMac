@@ -30,15 +30,13 @@ public enum MainWindowID {
   public static let value = "main"
 }
 
-/// The panel under the menu bar icon: service switch with safe inline stop confirmation during
-/// active streams, active/paused stream module, two genuinely high-frequency quick tiles (Copy LAN
-/// Address & Pair Device), and concise menu actions.
+/// The panel under the menu bar icon. Between streams: the devices that can connect and the
+/// switches people change. During one: its rates and controls. Then the way to the windows.
 public struct MenuBarPanel: View {
   let model: AppModel
   let opener: WindowOpener
   @Environment(\.dismiss) private var dismiss
   @State private var confirmingStop = false
-  @State private var copiedLAN = false
   @State private var selectedStreamID: String?
 
   public init(model: AppModel, opener: WindowOpener) {
@@ -46,54 +44,20 @@ public struct MenuBarPanel: View {
     self.opener = opener
   }
 
-  private func activeStream(in streams: [ActiveSession]) -> ActiveSession? {
-    if let selectedStreamID, let match = streams.first(where: { $0.id == selectedStreamID }) {
-      return match
-    }
-    return streams.first
+  /// The stream whose controls are shown.
+  private var focusedStreamID: String? {
+    model.streams.contains { $0.id == selectedStreamID } ? selectedStreamID : model.streams.first?.id
   }
 
   public var body: some View {
-    let summary = model.summary
     VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 10) {
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: "Sunshine Enhanced")
-            .font(.headline)
-          HStack(spacing: 5) {
-            StatusDot(tone: summary.tone, size: 6)
-            Text(verbatim: summary.short)
-          }
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-        }
-        Spacer()
-        if model.canControlService {
-          Toggle("Service", isOn: Binding(
-            get: { model.phase.isOn },
-            set: { turnOn in
-              if turnOn {
-                confirmingStop = false
-                model.startService()
-              } else if !model.streams.isEmpty || model.isPausedSession {
-                // Inline confirmation prevents accidental mid-stream disconnect without closing the popover.
-                withAnimation(.easeInOut(duration: 0.15)) { confirmingStop = true }
-              } else {
-                model.stopService()
-              }
-            }))
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .disabled(model.phase.isBusy)
-        }
-      }
-      .padding(.horizontal, 4)
+      header
 
       MaxHeightLayout(maxHeight: 440) {
         ViewThatFits(in: .vertical) {
-          panelBody(summary: summary)
+          panelBody
           ScrollView {
-            panelBody(summary: summary)
+            panelBody
               .padding(.trailing, 2)
           }
           .scrollIndicators(.automatic)
@@ -104,7 +68,7 @@ public struct MenuBarPanel: View {
         .padding(.horizontal, 6)
 
       VStack(spacing: 1) {
-        MenuRow("Open Main Window", symbol: "house") {
+        MenuRow("Open Main Window", symbol: "macwindow") {
           dismiss()
           opener.open(.main)
         }
@@ -112,20 +76,9 @@ public struct MenuBarPanel: View {
           dismiss()
           opener.open(.settings)
         }
-        if model.canControlService {
-          MenuRow("Restart Service", symbol: "arrow.clockwise") {
-            dismiss()
-            model.restartService()
-          }
-          .disabled(model.phase != .running)
+        MenuRow("Quit", symbol: "power", shortcut: "⌘Q", key: "q") {
+          MainRunLoop.terminate()
         }
-      }
-
-      Divider()
-        .padding(.horizontal, 6)
-
-      MenuRow("Quit", symbol: nil, shortcut: "⌘Q", key: "q") {
-        MainRunLoop.terminate()
       }
     }
     .padding(12)
@@ -138,185 +91,418 @@ public struct MenuBarPanel: View {
     }
   }
 
-  @ViewBuilder
-  private func panelBody(summary: StatusSummary) -> some View {
+  private var header: some View {
+    let status = model.readiness
+    return HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: "Sunshine Enhanced")
+          .font(.headline)
+        HStack(spacing: 5) {
+          StatusDot(tone: status.tone, size: 7)
+          Text(verbatim: status.text)
+            .fontWeight(.medium)
+            .foregroundStyle(status.tone == .stopped ? Color.secondary : status.tone.color)
+            .lineLimit(1)
+          // Where nothing can connect, the address is no use.
+          if [.running, .streaming, .paused].contains(status.tone), let lan = model.addresses.lanIPv4 {
+            CopyableAddress(address: lan)
+              .padding(.leading, 3)
+          }
+        }
+        .font(.subheadline)
+      }
+      Spacer(minLength: 0)
+      if model.canControlService {
+        Toggle("Service", isOn: Binding(
+          get: { model.phase.isOn },
+          set: { turnOn in
+            if turnOn {
+              confirmingStop = false
+              model.startService()
+            } else if !model.streams.isEmpty || model.isPausedSession {
+              // Inline confirmation prevents accidental mid-stream disconnect without closing the popover.
+              withAnimation(.easeInOut(duration: 0.15)) { confirmingStop = true }
+            } else {
+              model.stopService()
+            }
+          }))
+          .toggleStyle(.switch)
+          .labelsHidden()
+          .disabled(model.phase.isBusy)
+      }
+    }
+    .padding(.horizontal, 4)
+  }
+
+  private var panelBody: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if confirmingStop {
-        HStack(spacing: 8) {
-          Text("Stop service and end stream?")
-            .font(.caption.weight(.medium))
-            .fixedSize(horizontal: false, vertical: true)
+      notices
+
+      if !model.streams.isEmpty {
+        ForEach(model.streams) { stream in
+          StreamCard(model: model, stream: stream, expanded: stream.id == focusedStreamID) {
+            withAnimation(.easeInOut(duration: 0.15)) { selectedStreamID = stream.id }
+          }
+        }
+        if model.streamTimerEndsAt != nil {
+          timer
+        }
+      } else if model.phase != .running {
+        notRunning
+      } else {
+        if model.isPausedSession {
+          PausedModule(model: model)
+        } else if model.hostLoaded {
+          PanelDevices(model: model, opener: opener)
+        } else {
+          Group {
+            if model.hostRefreshFailed {
+              Text("Host status unavailable")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            } else {
+              ProgressView().controlSize(.small)
+            }
+          }
+          .frame(maxWidth: .infinity, minHeight: 88)
+          .panelCard()
+        }
+        PanelSwitches(model: model)
+      }
+    }
+  }
+
+  @ViewBuilder private var notices: some View {
+    if confirmingStop {
+      HStack(spacing: 8) {
+        Text("Stop service and end stream?")
+          .font(.caption.weight(.medium))
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 4)
+        Button("Cancel") {
+          confirmingStop = false
+        }
+        .controlSize(.small)
+        Button("Stop", role: .destructive) {
+          confirmingStop = false
+          model.stopService()
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .controlSize(.small)
+      }
+      .padding(10)
+      .panelCard(tint: .red)
+    }
+
+    if model.pairingRequested {
+      PairingRequestBanner(model: model, opener: opener)
+        .padding(10)
+        .panelCard()
+    }
+
+    if model.restartNeeded {
+      HStack(spacing: 10) {
+        Text("Restart the service for network changes to take effect. Streams in progress end.")
+          .font(.caption)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 4)
+        Button("Restart") {
+          model.requestServiceRestart()
+        }
+        .controlSize(.small)
+      }
+      .padding(10)
+      .panelCard(tint: .orange)
+    }
+
+    // Home lists them with the buttons that fix them.
+    let attention = AttentionItem.all(in: model) { _ in }
+    if !attention.isEmpty {
+      Button {
+        dismiss()
+        model.selectedPage = .home
+        opener.open(.main)
+      } label: {
+        HStack(spacing: 10) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 1) {
+            Text("\(attention.count) items need attention")
+              .font(.callout.weight(.medium))
+            Text(verbatim: attention.map(\.title).joined(separator: " · "))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          .lineLimit(1)
           Spacer(minLength: 4)
-          Button("Cancel") {
-            confirmingStop = false
-          }
-          .controlSize(.small)
-          Button("Stop", role: .destructive) {
-            confirmingStop = false
-            model.stopService()
-          }
-          .buttonStyle(.borderedProminent)
-          .tint(.red)
-          .controlSize(.small)
+          Image(systemName: "chevron.right")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
         }
         .padding(10)
-        .panelCard(tint: .red)
       }
+      .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 12))
+      .panelCard(tint: .orange)
+    }
+  }
 
-      if model.pairingRequested {
-        PairingRequestBanner(model: model, opener: opener)
-          .padding(10)
-          .panelCard()
+  private var timer: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "timer")
+        .foregroundStyle(.tint)
+      Text("Stream Timer")
+        .font(.caption.weight(.medium))
+      Text(verbatim: String(format: "%02d:%02d", model.streamTimerRemainingSeconds / 60,
+                            model.streamTimerRemainingSeconds % 60))
+        .font(.caption.weight(.semibold))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+      Spacer(minLength: 4)
+      Button("Cancel") {
+        model.cancelStreamTimer()
       }
+      .controlSize(.small)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .panelCard(cornerRadius: 10)
+  }
 
-      if let focusedStream = activeStream(in: model.streams) {
-        let multiStream = model.streams.count > 1
-        ForEach(model.streams) { stream in
-          StreamModule(
-            model: model,
-            stream: stream,
-            isSelected: multiStream && stream.id == focusedStream.id,
-            onSelect: multiStream ? { selectedStreamID = stream.id } : nil
-          )
-        }
-        LiveTuningModule(
-          model: model,
-          streams: model.streams,
-          stream: focusedStream,
-          selectedStreamID: $selectedStreamID
-        )
-        if model.streamTimerEndsAt != nil {
-          let mins = model.streamTimerRemainingSeconds / 60
-          let secs = model.streamTimerRemainingSeconds % 60
-          HStack(spacing: 8) {
-            Image(systemName: "timer")
-              .foregroundStyle(.tint)
-            Text("Stream Timer")
-              .font(.caption.weight(.medium))
-            Text(verbatim: String(format: "%02d:%02d", mins, secs))
-              .font(.caption.weight(.semibold))
-              .monospacedDigit()
-              .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            Button("Cancel") {
-              model.cancelStreamTimer()
-            }
-            .controlSize(.small)
-          }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 7)
-          .panelCard(cornerRadius: 10)
-        }
-      } else if model.isPausedSession {
-        PausedModule(model: model)
-      } else {
-        Group {
-          if model.phase == .running {
-            Text("No stream in progress")
-          } else {
-            Text(verbatim: summary.detail)
-          }
-        }
+  private var notRunning: some View {
+    VStack(spacing: 10) {
+      Text(verbatim: model.summary.detail)
         .font(.callout)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
-        .padding(.horizontal, 10)
-        .panelCard()
-      }
-
-      HStack(spacing: 10) {
-        QuickActionTile(
-          title: "LAN Address",
-          subtitle: copiedLAN ? String(localized: "Copied") : (model.addresses.lanIPv4 ?? "–"),
-          symbol: copiedLAN ? "checkmark" : "wifi",
-          accented: model.addresses.lanIPv4 != nil
-        ) {
-          guard let lan = model.addresses.lanIPv4 else { return }
-          copyToPasteboard(lan)
-          copiedLAN = true
-          Task {
-            try? await Task.sleep(for: .seconds(1.4))
-            copiedLAN = false
-          }
-        }
-        .disabled(model.addresses.lanIPv4 == nil)
-
-        QuickActionTile(
-          title: "Pair Device",
-          subtitle: String(localized: "Enter 4-digit PIN"),
-          symbol: "plus",
-          accented: false
-        ) {
+        .fixedSize(horizontal: false, vertical: true)
+      if case .failed = model.phase {
+        Button("Open Logs") {
           dismiss()
-          model.openPairingFlow(using: opener)
+          model.openDiagnostics(.logs)
+          opener.open(.main)
         }
-        .disabled(model.phase != .running)
+        .controlSize(.small)
       }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 16)
+    .padding(.horizontal, 12)
+    .panelCard()
+  }
+}
 
-      if model.restartNeeded {
-        HStack(spacing: 10) {
-          Text("Restart the service for network changes to take effect. Streams in progress end.")
-            .font(.caption)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 4)
-          Button("Restart") {
-            model.restartService()
-          }
-          .controlSize(.small)
-        }
-        .padding(10)
-        .panelCard(tint: .orange)
+/// This Mac's address in the status line; a click copies it.
+private struct CopyableAddress: View {
+  let address: String
+  @State private var copied = false
+
+  var body: some View {
+    Button {
+      copyToPasteboard(address)
+      copied = true
+      Task {
+        try? await Task.sleep(for: .seconds(1.4))
+        copied = false
       }
+    } label: {
+      HStack(spacing: 3) {
+        Text(verbatim: address)
+          .monospacedDigit()
+        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(copied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+          .frame(width: 12)
+      }
+      .foregroundStyle(.secondary)
+      .fixedSize()
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+    .accessibilityLabel(Text("LAN Address"))
+    .accessibilityValue(Text(verbatim: address))
+  }
+}
+
+/// The paired devices seen last, each opening its page.
+struct PanelDevices: View {
+  let model: AppModel
+  let opener: WindowOpener
+  @Environment(\.dismiss) private var dismiss
+
+  static let limit = 3
+
+  static func shown(of clients: [PairedClient]) -> [PairedClient] {
+    Array(clients.sorted { ($0.lastSeen ?? .distantPast) > ($1.lastSeen ?? .distantPast) }.prefix(limit))
+  }
+
+  var body: some View {
+    if model.clients.isEmpty {
+      VStack(spacing: 4) {
+        Text("No paired devices yet")
+          .font(.callout.weight(.semibold))
+        Text("Pair an iPad or Moonlight client to stream your Mac.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+        Button("Pair Device…", action: pair)
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          .padding(.top, 6)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity)
+      .panelCard()
+    } else {
+      VStack(spacing: 2) {
+        HStack(spacing: 10) {
+          Text("Paired Devices")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          Spacer()
+          if model.clients.count > Self.limit {
+            Button("View All") {
+              dismiss()
+              model.selectedPage = .devices
+              opener.open(.main)
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+          }
+          Button(action: pair) {
+            Image(systemName: "plus")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 20, height: 20)
+          }
+          .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 6))
+          .help("Pair Device…")
+          .accessibilityLabel(Text("Pair Device…"))
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 2)
+
+        ForEach(Self.shown(of: model.clients)) { client in
+          Button {
+            dismiss()
+            model.showDevice(id: client.id)
+            opener.open(.main)
+          } label: {
+            DeviceRow(client: client, showsChevron: true)
+          }
+          .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 8))
+        }
+      }
+      .padding(5)
+      .panelCard()
+    }
+  }
+
+  private func pair() {
+    dismiss()
+    model.openPairingFlow(using: opener)
+  }
+}
+
+/// Home's quick controls in the space of the panel.
+private struct PanelSwitches: View {
+  let model: AppModel
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 0) {
+      ForEach(QuickSwitch.allCases) { item in
+        let isOn = item.isOn(in: model)
+        Toggle(isOn: isOn) {
+          VStack(spacing: 5) {
+            QuickSwitchIcon(item: item, isOn: isOn.wrappedValue)
+            Text(verbatim: item.title)
+              .font(.caption)
+              .lineLimit(1)
+              .minimumScaleFactor(0.8)
+          }
+        }
+        .toggleStyle(IconToggleStyle())
+        .disabled(item.isDisabled(in: model))
+        .help(item.problem(in: model) ?? item.help)
+      }
+    }
+    .padding(5)
+    .panelCard()
+  }
+}
+
+/// A toggle whose icon alone shows whether it is on, as in Control Center.
+private struct IconToggleStyle: ToggleStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Button {
+      configuration.isOn.toggle()
+    } label: {
+      configuration.label
+        .padding(.horizontal, 4)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+    }
+    .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 8))
+    .accessibilityRepresentation {
+      Toggle(isOn: configuration.$isOn) { configuration.label }
     }
   }
 }
 
-/// A stream in progress, with full-width live rate + duration row and Disconnect button.
-private struct StreamModule: View {
+/// A stream in progress: who it goes to and, when expanded, its rates and controls. With several,
+/// one is expanded, and a click on another expands that one instead.
+private struct StreamCard: View {
   let model: AppModel
   let stream: ActiveSession
-  var isSelected: Bool = false
-  var onSelect: (() -> Void)? = nil
+  let expanded: Bool
+  let onExpand: () -> Void
   @State private var disconnecting = false
-  @Environment(\.colorScheme) private var colorScheme
+
+  private var fps: String { "\(Int(stream.actualFps.rounded()))" }
+  private var mbps: String { String(format: "%.1f", stream.actualBitrateKbps / 1000) }
+
+  private var details: String {
+    var parts = [Formatting.connectionPath(stream.connectionPath)]
+    if expanded {
+      parts.append(Formatting.duration(stream.uptimeSeconds))
+    } else {
+      parts += ["\(fps) fps", "\(mbps) Mbps"]
+    }
+    return parts.compactMap { $0 }.joined(separator: " · ")
+  }
 
   var body: some View {
-    let fpsText = "\(Int(stream.actualFps.rounded())) fps"
-    let mbpsText = String(format: "%.1f Mbps", stream.actualBitrateKbps / 1000.0)
-
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
         Image(systemName: Formatting.deviceSymbol(for: stream.clientName))
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(.white)
-          .frame(width: 28, height: 28)
+          .frame(width: 30, height: 30)
           .background(Color.accentColor, in: .circle)
           .accessibilityHidden(true)
 
-        HStack(spacing: 5) {
-          Text(verbatim: stream.clientName.isEmpty ? stream.appName : stream.clientName)
-            .fontWeight(.semibold)
-            .lineLimit(1)
-          if let pathLabel = Formatting.connectionPath(stream.connectionPath) {
-            Text(verbatim: pathLabel)
-              .font(.caption2.weight(.medium))
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 5)
-              .padding(.vertical, 1)
-              .background(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), in: .capsule)
-              .lineLimit(1)
-              .fixedSize()
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 5) {
+            Text(verbatim: stream.clientName.isEmpty ? stream.appName : stream.clientName)
+              .fontWeight(.semibold)
+            if stream.micActive {
+              Image(systemName: "mic.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+                .help("Mic Active")
+                .accessibilityLabel(Text("Mic Active"))
+            }
           }
-          if stream.micActive {
-            Image(systemName: "mic.fill")
-              .font(.caption2)
-              .foregroundStyle(.green)
-              .help("Mic Active")
-              .accessibilityLabel(Text("Mic Active"))
-          }
+          Text(verbatim: details)
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
         }
+        .lineLimit(1)
 
         Spacer(minLength: 4)
 
@@ -328,38 +514,56 @@ private struct StreamModule: View {
           }
         }
         .controlSize(.small)
+        .fixedSize()
         .disabled(disconnecting)
       }
+      .contentShape(.rect)
+      .onTapGesture(perform: onExpand)
+      .accessibilityAction(.default, onExpand)
 
-      HStack(spacing: 6) {
-        Text(verbatim: "\(fpsText) · \(mbpsText)")
-          .monospacedDigit()
-          .lineLimit(1)
-        Spacer(minLength: 6)
-        Text(verbatim: Formatting.duration(stream.uptimeSeconds))
-          .monospacedDigit()
-          .lineLimit(1)
+      if expanded {
+        HStack(spacing: 0) {
+          rate("Frame Rate", fps, "fps")
+          Divider()
+          rate("Bitrate", mbps, "Mbps")
+          Divider()
+          rate("Host Latency", stream.encodeLatencyMs > 0 ? String(format: "%.1f", stream.encodeLatencyMs) : "–", "ms")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+
+        Divider()
+        StreamTuning(model: model, stream: stream)
       }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .padding(.leading, 36)
     }
     .padding(10)
-    .panelCard(highlighted: isSelected)
-    .onTapGesture {
-      onSelect?()
+    .panelCard()
+  }
+
+  private func rate(_ title: LocalizedStringKey, _ value: String, _ unit: String) -> some View {
+    VStack(spacing: 1) {
+      HStack(alignment: .firstTextBaseline, spacing: 3) {
+        Text(verbatim: value)
+          .font(.title3.weight(.semibold))
+          .monospacedDigit()
+        Text(verbatim: unit)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Text(title)
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
+    .lineLimit(1)
+    .frame(maxWidth: .infinity)
+    .accessibilityElement(children: .combine)
   }
 }
 
-/// Live in-stream tuning module in the menu bar panel: per-stream target bitrate (up to 500 Mbps /
-/// max ceiling), instant IDR refresh, and virtual display UI scale, clearly separated from
-/// host-wide FEC protection and adaptive pacing.
-private struct LiveTuningModule: View {
+/// What can change during a stream: its target bitrate, a fresh frame and its UI scale, then the
+/// packet protection and pacing that every stream shares.
+private struct StreamTuning: View {
   let model: AppModel
-  let streams: [ActiveSession]
   let stream: ActiveSession
-  @Binding var selectedStreamID: String?
 
   @State private var bitrateDraftMbps: Double = 40
   @State private var editingBitrate = false
@@ -389,26 +593,6 @@ private struct LiveTuningModule: View {
     let currentFec = cfg.fecPercentage
 
     VStack(alignment: .leading, spacing: 8) {
-      if streams.count > 1 {
-        HStack(spacing: 8) {
-          Text("Live Tuning")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-          Spacer(minLength: 4)
-          Picker("Active Stream", selection: Binding(
-            get: { stream.id },
-            set: { selectedStreamID = $0 }
-          )) {
-            ForEach(streams) { item in
-              Text(verbatim: item.clientName.isEmpty ? item.appName : item.clientName).tag(item.id)
-            }
-          }
-          .labelsHidden()
-          .controlSize(.small)
-          .fixedSize()
-        }
-      }
-
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
           Text("Target Bitrate")
@@ -470,80 +654,79 @@ private struct LiveTuningModule: View {
         .disabled(applyingBitrate)
       }
 
-      HStack(spacing: 8) {
-        Text("UI Scale")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 4)
-        Picker("UI Scale", selection: Binding(
-          get: { currentScale },
-          set: { val in Task { await model.setLiveScale(val, for: stream) } }
-        )) {
-          Text("Auto").tag(-1)
-          ForEach(Self.scalePresets, id: \.self) { pct in
-            Text(verbatim: "\(pct)%").tag(pct)
+      DisclosureGroup {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 8) {
+            Text("UI Scale")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Picker("UI Scale", selection: Binding(
+              get: { currentScale },
+              set: { val in Task { await model.setLiveScale(val, for: stream) } }
+            )) {
+              Text("Auto").tag(-1)
+              ForEach(Self.scalePresets, id: \.self) { pct in
+                Text(verbatim: "\(pct)%").tag(pct)
+              }
+              if currentScale >= 100, !Self.scalePresets.contains(currentScale) {
+                Text(verbatim: "\(currentScale)%").tag(currentScale)
+              }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(configDisabled)
           }
-          if currentScale >= 100, !Self.scalePresets.contains(currentScale) {
-            Text(verbatim: "\(currentScale)%").tag(currentScale)
+
+          Divider()
+            .opacity(0.6)
+
+          Text("All Streams")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+
+          HStack(spacing: 8) {
+            Text("FEC Packet Protection")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Picker("FEC Packet Protection", selection: Binding(
+              get: { currentFec },
+              set: { val in Task { await model.setFecPercentage(val) } }
+            )) {
+              Text("Off").tag(0)
+              ForEach(Self.fecPresets.filter { $0 > 0 }, id: \.self) { pct in
+                Text(verbatim: "\(pct)%").tag(pct)
+              }
+              if !Self.fecPresets.contains(currentFec) {
+                Text(verbatim: "\(currentFec)%").tag(currentFec)
+              }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(configDisabled)
           }
-        }
-        .labelsHidden()
-        .controlSize(.small)
-        .fixedSize()
-        .disabled(configDisabled)
-      }
 
-      Divider()
-        .opacity(0.6)
-
-      if streams.count > 1 {
-        Text("All Streams")
-          .font(.caption2.weight(.medium))
-          .foregroundStyle(.tertiary)
-      }
-
-      HStack(spacing: 8) {
-        Text("FEC Packet Protection")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 4)
-        Picker("FEC Packet Protection", selection: Binding(
-          get: { currentFec },
-          set: { val in Task { await model.setFecPercentage(val) } }
-        )) {
-          Text("Off").tag(0)
-          ForEach(Self.fecPresets.filter { $0 > 0 }, id: \.self) { pct in
-            Text(verbatim: "\(pct)%").tag(pct)
+          HStack(spacing: 8) {
+            Text("Adaptive Packet Pacing")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Toggle("Adaptive Packet Pacing", isOn: Binding(
+              get: { cfg.hostAdaptivePacing },
+              set: { val in Task { await model.setHostAdaptivePacing(val) } }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .disabled(configDisabled)
           }
-          if !Self.fecPresets.contains(currentFec) {
-            Text(verbatim: "\(currentFec)%").tag(currentFec)
-          }
-        }
-        .labelsHidden()
-        .controlSize(.small)
-        .fixedSize()
-        .disabled(configDisabled)
+        }.padding(.top, 6)
+      } label: {
+        Text("Live Tuning").font(.caption.weight(.medium)).foregroundStyle(.secondary)
       }
-
-      HStack(spacing: 8) {
-        Text("Adaptive Packet Pacing")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Spacer(minLength: 4)
-        Toggle("Adaptive Packet Pacing", isOn: Binding(
-          get: { cfg.hostAdaptivePacing },
-          set: { val in Task { await model.setHostAdaptivePacing(val) } }
-        ))
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-        .labelsHidden()
-        .disabled(configDisabled)
-      }
-    }
-    .padding(10)
-    .panelCard()
-    .onChange(of: stream.id) { _, _ in
-      editingBitrate = false
     }
   }
 }
@@ -580,50 +763,6 @@ private struct PausedModule: View {
     }
     .padding(10)
     .panelCard()
-  }
-}
-
-/// A Control Center style instant action tile.
-private struct QuickActionTile: View {
-  let title: LocalizedStringKey
-  let subtitle: String
-  let symbol: String
-  let accented: Bool
-  let action: () -> Void
-  @Environment(\.isEnabled) private var isEnabled
-  @Environment(\.colorScheme) private var colorScheme
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 8) {
-        Image(systemName: symbol)
-          .font(.system(size: 12.5, weight: .semibold))
-          .foregroundStyle(accented ? Color.white : Color.primary)
-          .frame(width: 28, height: 28)
-          .background(
-            accented
-              ? AnyShapeStyle(Color.accentColor)
-              : AnyShapeStyle(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)),
-            in: .circle
-          )
-        VStack(alignment: .leading, spacing: 1) {
-          Text(title)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-          Text(verbatim: subtitle)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(8)
-      .frame(maxWidth: .infinity)
-      .panelCard()
-      .opacity(isEnabled ? 1 : 0.45)
-    }
-    .buttonStyle(.plain)
   }
 }
 
@@ -688,7 +827,6 @@ private struct MenuRow: View {
 private struct PanelCardModifier: ViewModifier {
   var cornerRadius: CGFloat = 12
   var tint: Color? = nil
-  var highlighted: Bool = false
   @Environment(\.colorScheme) private var colorScheme
 
   func body(content: Content) -> some View {
@@ -697,7 +835,6 @@ private struct PanelCardModifier: ViewModifier {
       ? Color.white.opacity(0.08)
       : Color.white.opacity(0.58)
     let borderColor: Color = {
-      if highlighted { return Color.accentColor.opacity(0.75) }
       if let tint { return tint.opacity(colorScheme == .dark ? 0.35 : 0.25) }
       return colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
     }()
@@ -712,15 +849,15 @@ private struct PanelCardModifier: ViewModifier {
         }
       }
       .overlay(
-        shape.strokeBorder(borderColor, lineWidth: highlighted ? 1.5 : 0.5)
+        shape.strokeBorder(borderColor, lineWidth: 0.5)
       )
       .contentShape(shape)
   }
 }
 
 private extension View {
-  func panelCard(cornerRadius: CGFloat = 12, tint: Color? = nil, highlighted: Bool = false) -> some View {
-    modifier(PanelCardModifier(cornerRadius: cornerRadius, tint: tint, highlighted: highlighted))
+  func panelCard(cornerRadius: CGFloat = 12, tint: Color? = nil) -> some View {
+    modifier(PanelCardModifier(cornerRadius: cornerRadius, tint: tint))
   }
 }
 

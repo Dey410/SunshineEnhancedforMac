@@ -3,15 +3,15 @@ import HostKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Unified native macOS Apps & Desktop page: interactive virtual display arrangement & mode
-/// preview on top, followed by the full apps.json library (filter, scan `/Applications`, add/edit,
-/// reorder, and remove).
+/// Manage launch entries in the same order as the service.
 public struct AppsView: View {
   let model: AppModel
-  @Environment(\.openSettings) private var openSettings
+  @AppStorage("gridAppLibrary") private var useGrid = false
+  @State private var reordering = false
   @State private var searchQuery = ""
   @State private var editingTarget: AppEditTarget?
   @State private var showingScanner = false
+  @State private var showingGlobalCommands = false
   @State private var pendingDelete: (index: Int, app: AppEntry)?
   @State private var restoring = false
 
@@ -30,32 +30,8 @@ public struct AppsView: View {
     }
   }
 
-  private var hasAutoDesktop: Bool {
-    model.apps.contains { app in
-      app.cmd.isEmpty && app.detached.isEmpty && (
-        app.name == "Desktop" || app.name == "桌面" || app.virtualDisplayLayout == "automatic"
-      )
-    }
-  }
-
-  private var hasExtendDesktop: Bool {
-    model.apps.contains { app in
-      app.cmd.isEmpty && app.detached.isEmpty && (
-        app.virtualDisplayLayout == "extended" || app.name.contains("Extend") || app.name.contains("扩展")
-      )
-    }
-  }
-
-  private var hasReplaceDesktop: Bool {
-    model.apps.contains { app in
-      app.cmd.isEmpty && app.detached.isEmpty && (
-        app.virtualDisplayLayout == "exclusive" || app.name.contains("Replace") || app.name.contains("替换")
-      )
-    }
-  }
-
   private var hasAllBuiltInDesktops: Bool {
-    hasAutoDesktop && hasExtendDesktop && hasReplaceDesktop
+    model.hasSystemDesktop && model.hasExtendDesktop && model.hasReplaceDesktop
   }
 
   private var canReorder: Bool {
@@ -68,23 +44,26 @@ public struct AppsView: View {
   public var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        DesktopArrangementSection(model: model) {
-          model.selectedSettingsTab = .display
-          openSettings()
+        PageHeading(title: "Apps") {
+          Picker("Library View", selection: $useGrid) {
+            Label("List", systemImage: "list.bullet").tag(false)
+            Label("Grid", systemImage: "square.grid.2x2").tag(true)
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+          .fixedSize()
         }
 
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            Text("Configured Apps")
-              .font(.subheadline.weight(.semibold))
-              .foregroundStyle(.secondary)
-            Spacer()
-          }
-          .padding(.horizontal, 2)
+        VStack(alignment: .leading, spacing: 14) {
+          headerBar.disabled(!model.appsLoaded || reordering)
 
-          headerBar
-
-          if model.apps.isEmpty {
+          if !model.appsLoaded {
+            ContentUnavailableView {
+              Label("App library unavailable", systemImage: "square.grid.2x2")
+            } description: {
+              Text("Check that the service is running.")
+            }
+          } else if model.apps.isEmpty {
             SurfaceCard(padding: 20) {
               VStack(spacing: 8) {
                 Image(systemName: "square.grid.2x2")
@@ -119,24 +98,24 @@ public struct AppsView: View {
                 .foregroundStyle(.secondary)
             }
           } else {
-            SurfaceCard(padding: 0) {
-              ForEach(Array(indexedApps.enumerated()), id: \.element.app.id) { displayIdx, item in
-                if displayIdx > 0 {
-                  Divider().padding(.leading, 14)
+            if useGrid {
+              LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
+                ForEach(indexedApps, id: \.app.id) { item in
+                  entry(item)
                 }
-                AppLibraryRow(
-                  app: item.app,
-                  canMoveUp: canReorder && item.index > 0,
-                  canMoveDown: canReorder && item.index < model.apps.count - 1,
-                  canDelete: model.apps.count > 1,
-                  disabled: model.phase != .running,
-                  onMoveUp: { moveApp(from: item.index, to: item.index - 1) },
-                  onMoveDown: { moveApp(from: item.index, to: item.index + 1) },
-                  onEdit: { editingTarget = AppEditTarget(index: item.index, app: item.app) },
-                  onDelete: { pendingDelete = item }
-                )
+              }
+            } else {
+              SurfaceCard(padding: 0) {
+                ForEach(Array(indexedApps.enumerated()), id: \.element.app.id) { offset, item in
+                  if offset > 0 { Divider().padding(.leading, 58) }
+                  entry(item)
+                }
               }
             }
+          }
+
+          if model.appsLoaded, searchQuery.isEmpty, let config = model.config {
+            globalCommandsRow(count: config.globalPrepCmds.count)
           }
         }
       }
@@ -148,6 +127,9 @@ public struct AppsView: View {
     }
     .sheet(isPresented: $showingScanner) {
       MacAppScannerSheet(model: model)
+    }
+    .sheet(isPresented: $showingGlobalCommands) {
+      GlobalPrepCommandsSheet(model: model)
     }
     .alert(
       pendingDelete.map { String(localized: "Remove \($0.app.name)?") } ?? "",
@@ -165,6 +147,58 @@ public struct AppsView: View {
       }
     } message: {
       Text("This removes the entry from VoidLink's app list without deleting the app from your Mac.")
+    }
+  }
+
+  @ViewBuilder private func entry(_ item: (index: Int, app: AppEntry)) -> some View {
+    let row = AppLibraryRow(
+      app: item.app, grid: useGrid,
+      canMoveUp: canReorder && item.index > 0,
+      canMoveDown: canReorder && item.index < model.apps.count - 1,
+      canDelete: model.apps.count > 1,
+      disabled: model.phase != .running || reordering,
+      onMoveUp: { moveApp(from: item.index, to: item.index - 1) },
+      onMoveDown: { moveApp(from: item.index, to: item.index + 1) },
+      onEdit: { editingTarget = AppEditTarget(index: item.index, app: item.app) },
+      onDelete: { pendingDelete = item }
+    )
+    if canReorder, !reordering {
+      row.draggable("sunshine-app:" + item.app.uuid)
+        .dropDestination(for: String.self) { values, _ in
+          guard values.count == 1, canReorder, !reordering,
+                let source = model.apps.firstIndex(where: { "sunshine-app:" + $0.uuid == values[0] }),
+                let target = model.apps.firstIndex(where: { $0.uuid == item.app.uuid }),
+                source != target else { return false }
+          moveApp(from: source, to: target)
+          return true
+        }
+    } else {
+      row
+    }
+  }
+
+  private func globalCommandsRow(count: Int) -> some View {
+    SurfaceCard(padding: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: "terminal")
+          .foregroundStyle(.secondary)
+          .frame(width: 32)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Global Prep Commands")
+          Text("Commands that run before and after every app")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        if count > 0 {
+          Text(verbatim: "\(count)").foregroundStyle(.secondary).font(.callout)
+        }
+        Button("Edit…") { showingGlobalCommands = true }
+          .controlSize(.small)
+          .disabled(model.phase != .running)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 10)
     }
   }
 
@@ -194,7 +228,7 @@ public struct AppsView: View {
 
       Spacer(minLength: 8)
 
-      if !hasAllBuiltInDesktops {
+      if model.appsLoaded && !model.apps.isEmpty && !hasAllBuiltInDesktops {
         Button {
           restoreDesktop()
         } label: {
@@ -222,11 +256,8 @@ public struct AppsView: View {
 
   private func restoreDesktop() {
     restoring = true
-    let needAuto = !hasAutoDesktop
-    let needExtend = !hasExtendDesktop
-    let needReplace = !hasReplaceDesktop
     Task {
-      await model.restoreMissingBuiltInDesktops(auto: needAuto, extend: needExtend, replace: needReplace)
+      await model.restoreMissingBuiltInDesktops()
       restoring = false
     }
   }
@@ -236,251 +267,10 @@ public struct AppsView: View {
     var order = model.apps.map(\.uuid)
     let moved = order.remove(at: source)
     order.insert(moved, at: destination)
-    Task { await model.reorderApps(uuids: order) }
-  }
-}
-
-private struct DesktopArrangementSection: View {
-  enum ModeKind: String, CaseIterable, Identifiable {
-    case auto, extend, replace
-    var id: String { rawValue }
-  }
-
-  enum PreviewPath: String, CaseIterable, Identifiable {
-    case usb, wifi, away
-    var id: String { rawValue }
-  }
-
-  let model: AppModel
-  let openDisplaySettings: () -> Void
-
-  @State private var selectedMode: ModeKind = .auto
-  @State private var previewPath: PreviewPath = .usb
-  @State private var arrangementClientID: String?
-
-  private var arrangementClient: PairedClient? {
-    if let id = arrangementClientID, let match = model.clients.first(where: { $0.uuid == id }) {
-      return match
-    }
-    return model.clients.first
-  }
-
-  private var activeEdge: DisplayEdge {
-    guard let client = arrangementClient else { return .right }
-    return model.displayEdge(for: client.uuid)
-  }
-
-  private var localNetworkDeniedInAuto: Bool {
-    selectedMode == .auto && model.permissions.localNetwork == .denied
-  }
-
-  private var diagramMode: ArrangementDiagram.Mode {
-    switch selectedMode {
-    case .extend: .extend
-    case .replace: .replace
-    case .auto: (previewPath == .away || (previewPath == .wifi && localNetworkDeniedInAuto)) ? .replace : .extend
-    }
-  }
-
-  private func appPresent(for kind: ModeKind) -> Bool {
-    guard !model.apps.isEmpty else { return true }
-    switch kind {
-    case .auto:
-      return model.apps.contains { $0.name == "Desktop" || $0.name == "桌面" || $0.virtualDisplayLayout == "automatic" }
-    case .extend:
-      return model.apps.contains { $0.name.contains("Extend") || $0.name.contains("扩展") || $0.virtualDisplayLayout == "extended" }
-    case .replace:
-      return model.apps.contains { $0.name.contains("Replace") || $0.name.contains("替换") || $0.virtualDisplayLayout == "exclusive" }
-    }
-  }
-
-  private var lockedClientsSummary: String? {
-    let locked = model.clients.filter { !$0.virtualDisplayLayout.isEmpty && $0.virtualDisplayLayout != "automatic" }
-    guard !locked.isEmpty else { return nil }
-    let names = locked.map { client in
-      let label = client.virtualDisplayLayout == "exclusive"
-        ? String(localized: "Replace Main")
-        : String(localized: "Extend")
-      return "\(client.name) (\(label))"
-    }.joined(separator: String(localized: ", "))
-    return String(localized: "Locked: \(names). Overrides VoidLink's choice.")
-  }
-
-  private var modeDescription: String {
-    switch selectedMode {
-    case .auto:
-      String(localized: "Uses Extend over USB or Home Wi-Fi, and Replace Main when connecting remotely.")
-    case .extend:
-      String(localized: "Adds the iPad beside your Mac display so you can drag windows across.")
-    case .replace:
-      String(localized: "Turns off physical displays and moves the menu bar and Dock onto the iPad.")
-    }
-  }
-
-  var body: some View {
-    let hasEdgeSetting = arrangementClient != nil && model.displayLayout.primaryPhysicalNode != nil
-
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Desktop Arrangement")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer()
-        Button("Display Settings…", action: openDisplaySettings)
-          .buttonStyle(.link)
-          .font(.callout)
-      }
-      .padding(.horizontal, 2)
-
-      SurfaceCard(padding: 16) {
-        VStack(alignment: .leading, spacing: 12) {
-          HStack(alignment: .top, spacing: 16) {
-            ArrangementDiagram(
-              mode: diagramMode,
-              compact: true,
-              edge: activeEdge,
-              physicalLabel: model.displayLayout.primaryPhysicalNode?.label,
-              clientLabel: arrangementClient?.name ?? "iPad"
-            )
-            .frame(width: 236)
-
-            VStack(alignment: .leading, spacing: 10) {
-              HStack(spacing: 8) {
-                Label("Mode Preview", systemImage: "eye")
-                  .font(.caption.weight(.medium))
-                  .foregroundStyle(.secondary)
-                Spacer(minLength: 6)
-                if !appPresent(for: selectedMode) {
-                  Label("Not in apps.json", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
-                }
-              }
-
-              Picker("Display Layout", selection: $selectedMode) {
-                Text("Desktop (Auto)").tag(ModeKind.auto)
-                Text("Extend").tag(ModeKind.extend)
-                Text("Replace Main").tag(ModeKind.replace)
-              }
-              .pickerStyle(.segmented)
-              .labelsHidden()
-              .frame(maxWidth: 320)
-
-              Text(verbatim: modeDescription)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-              if selectedMode == .auto {
-                HStack(spacing: 10) {
-                  Text("Preview Path")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                  Spacer(minLength: 8)
-                  Picker("Preview Path", selection: $previewPath) {
-                    Text("USB Wired").tag(PreviewPath.usb)
-                    Text("Home Wi-Fi").tag(PreviewPath.wifi)
-                    Text("Remote").tag(PreviewPath.away)
-                  }
-                  .pickerStyle(.segmented)
-                  .labelsHidden()
-                  .controlSize(.small)
-                  .frame(maxWidth: 230)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(.quaternary.opacity(0.32), in: .rect(cornerRadius: 8))
-              }
-            }
-          }
-
-          if localNetworkDeniedInAuto {
-            HStack(spacing: 10) {
-              Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-              Text("Local Network is not allowed: Home Wi-Fi is treated as remote and uses Replace Main.")
-                .font(.caption)
-                .foregroundStyle(.orange)
-              Spacer(minLength: 4)
-              Button("Open Settings…") {
-                MacPrivacyPane.localNetwork.open()
-              }
-              .controlSize(.small)
-            }
-            .padding(10)
-            .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 8))
-          }
-
-          if hasEdgeSetting, let client = arrangementClient {
-            Divider()
-
-            HStack(alignment: .center, spacing: 12) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text("Extend Display Position")
-                  .font(.callout.weight(.medium))
-                Text(verbatim: model.clients.count > 1
-                     ? String(localized: "Saved per device for Extend mode.")
-                     : String(localized: "Saved for \(client.name.isEmpty ? client.uuid : client.name) in Extend mode."))
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-              }
-
-              Spacer(minLength: 8)
-
-              if model.clients.count > 1 {
-                Picker("Device", selection: Binding(
-                  get: { client.uuid },
-                  set: { arrangementClientID = $0 }
-                )) {
-                  ForEach(model.clients) { item in
-                    Text(verbatim: item.name.isEmpty ? item.uuid : item.name).tag(item.uuid)
-                  }
-                }
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(maxWidth: 150, alignment: .trailing)
-              }
-
-              Picker("Display Position", selection: Binding(
-                get: { activeEdge },
-                set: { edge in
-                  if diagramMode == .replace {
-                    selectedMode = .extend
-                  }
-                  Task { await model.setClientDisplayEdge(client.uuid, edge: edge) }
-                }
-              )) {
-                Text("Left").tag(DisplayEdge.left)
-                Text("Right").tag(DisplayEdge.right)
-                Text("Above").tag(DisplayEdge.above)
-                Text("Below").tag(DisplayEdge.below)
-              }
-              .pickerStyle(.segmented)
-              .labelsHidden()
-              .controlSize(.small)
-              .frame(maxWidth: 230)
-              .disabled(model.phase != .running)
-            }
-          }
-
-          if let locked = lockedClientsSummary {
-            HStack(spacing: 6) {
-              Image(systemName: "lock.fill")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-              Text(verbatim: locked)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              Spacer(minLength: 6)
-              Button("Devices") {
-                model.selectedPage = .devices
-              }
-              .buttonStyle(.link)
-              .font(.caption)
-            }
-          }
-        }
-      }
+    reordering = true
+    Task {
+      await model.reorderApps(uuids: order)
+      reordering = false
     }
   }
 }
@@ -493,6 +283,7 @@ struct AppEditTarget: Identifiable {
 
 private struct AppLibraryRow: View {
   let app: AppEntry
+  let grid: Bool
   let canMoveUp: Bool
   let canMoveDown: Bool
   let canDelete: Bool
@@ -521,100 +312,95 @@ private struct AppLibraryRow: View {
     }
   }
 
-  private var appBundlePath: String? {
-    let candidates = app.detached + [app.cmd]
-    for raw in candidates {
-      if let range = raw.range(of: #"/[^"\n]+\.app"#, options: .regularExpression) {
-        let path = String(raw[range])
-        if FileManager.default.fileExists(atPath: path) {
-          return path
-        }
+  private var fallbackIcon: String {
+    switch app.desktopMode {
+    case "extended": "display.2"
+    case "exclusive": "ipad.landscape"
+    case "automatic": "display"
+    default: "app"
+    }
+  }
+
+  private var icon: some View {
+    Group {
+      if let path = AppCover.bundlePath(in: app.detached + [app.cmd]), let image = AppCover.icon(at: path) {
+        Image(nsImage: image)
+          .resizable()
+          .interpolation(.high)
+          .frame(width: grid ? 42 : 32, height: grid ? 42 : 32)
+      } else {
+        Image(systemName: fallbackIcon)
+          .font(.system(size: grid ? 20 : 15, weight: .medium))
+          .foregroundStyle(app.isBuiltInDesktop ? Color.accentColor : Color.secondary)
+          .frame(width: grid ? 42 : 32, height: grid ? 42 : 32)
+          .background(
+            app.isBuiltInDesktop ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary),
+            in: .rect(cornerRadius: 7)
+          )
       }
     }
-    return nil
+    .accessibilityHidden(true)
+  }
+
+  private var actions: some View {
+    Menu {
+      Button("Edit…", action: onEdit)
+      if canMoveUp || canMoveDown {
+        Button("Move Up", action: onMoveUp).disabled(!canMoveUp)
+        Button("Move Down", action: onMoveDown).disabled(!canMoveDown)
+      }
+      if canDelete {
+        Divider()
+        Button("Remove", role: .destructive, action: onDelete)
+      }
+    } label: {
+      Image(systemName: "ellipsis.circle").font(.title3)
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .accessibilityLabel(Text("App Actions"))
+    .disabled(disabled)
   }
 
   var body: some View {
-    HStack(alignment: .center, spacing: 12) {
-      Group {
-        if let path = appBundlePath {
-          Image(nsImage: NSWorkspace.shared.icon(forFile: path))
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 30, height: 30)
-        } else {
-          Image(systemName: app.isBuiltInDesktop ? "display" : "app.dashed")
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(app.isBuiltInDesktop ? Color.accentColor : Color.secondary)
-            .frame(width: 30, height: 30)
-            .background(
-              app.isBuiltInDesktop ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary),
-              in: .rect(cornerRadius: 7)
-            )
-        }
-      }
-      .accessibilityHidden(true)
-
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text(verbatim: app.name.isEmpty ? "Desktop" : app.name)
-            .font(.callout.weight(.medium))
-            .lineLimit(1)
-          if let badge = layoutBadge {
-            Text(verbatim: badge)
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 6)
-              .padding(.vertical, 1.5)
-              .background(.quaternary.opacity(0.65), in: .capsule)
+    let title = app.name.isEmpty ? "Desktop" : app.name
+    let subtitle = layoutBadge ?? (app.isBuiltInDesktop ? String(localized: "Desktop") : String(localized: "App"))
+    Group {
+      if grid {
+        SurfaceCard(padding: 12) {
+          Button(action: onEdit) {
+            VStack(spacing: 6) {
+              icon.padding(.bottom, 4)
+              Text(verbatim: title).font(.headline).lineLimit(1)
+              Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .contentShape(.rect)
           }
-        }
-        Text(verbatim: commandPreview)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
-      }
-
-      Spacer(minLength: 8)
-
-      HStack(spacing: 4) {
-        if canMoveUp || canMoveDown {
-          Button(action: onMoveUp) {
-            Image(systemName: "chevron.up")
-              .font(.caption2.weight(.semibold))
-          }
-          .buttonStyle(.borderless)
-          .disabled(!canMoveUp)
-          .help("Move Up")
-
-          Button(action: onMoveDown) {
-            Image(systemName: "chevron.down")
-              .font(.caption2.weight(.semibold))
-          }
-          .buttonStyle(.borderless)
-          .disabled(!canMoveDown)
-          .help("Move Down")
-        }
-
-        Button("Edit…", action: onEdit)
-          .controlSize(.small)
+          .buttonStyle(.plain)
           .disabled(disabled)
-
-        if canDelete {
-          Button(role: .destructive, action: onDelete) {
-            Image(systemName: "trash")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          .buttonStyle(.borderless)
-          .disabled(disabled)
-          .help("Remove")
+          .overlay(alignment: .topTrailing) { actions }
         }
+      } else {
+        HStack(spacing: 12) {
+          if canMoveUp || canMoveDown {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).help("Drag to reorder")
+          }
+          icon
+          Text(verbatim: title).font(.body.weight(.medium)).lineLimit(1)
+          Spacer()
+          Text(verbatim: subtitle).foregroundStyle(.secondary).font(.callout)
+          Button("Edit…", action: onEdit).controlSize(.small).disabled(disabled)
+          actions
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .contentShape(.rect)
       }
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
+    .help(commandPreview)
   }
 }
 
@@ -631,7 +417,19 @@ struct AppEditorSheet: View {
   @State private var prepCmds: [AppPrepCommand]
   @State private var terminateOnPause: Bool
   @State private var excludeGlobalPrep: Bool
+  @State private var skipDeviceCommands: Bool
+  /// The cover the entry has now, as the service serves it.
+  @State private var savedCover: NSImage?
+  @State private var coverChange: CoverChange?
+  @State private var coverError = false
   @State private var saving = false
+
+  private enum CoverChange {
+    /// A new cover, as PNG data.
+    case new(Data)
+    /// Back to the cover the entry comes with: the bundled one for a desktop, none for an app.
+    case reset
+  }
 
   init(model: AppModel, target: AppEditTarget) {
     self.model = model
@@ -644,10 +442,41 @@ struct AppEditorSheet: View {
     _prepCmds = State(initialValue: target.app.prepCmds)
     _terminateOnPause = State(initialValue: target.app.terminateOnPause)
     _excludeGlobalPrep = State(initialValue: target.app.excludeGlobalPrepCmd)
+    _skipDeviceCommands = State(initialValue: !target.app.allowClientCommands)
   }
 
   private var isValid: Bool {
     !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var bundlePath: String? {
+    AppCover.bundlePath(in: detachedCommand.split(whereSeparator: \.isNewline).map(String.init) + [primaryCommand])
+  }
+
+  private var shownCover: NSImage? {
+    switch coverChange {
+    case .new(let data): NSImage(data: data)
+    case .reset: nil
+    case nil: savedCover
+    }
+  }
+
+  /// The image the entry comes with. Desktops have one in the app bundle.
+  private var defaultImagePath: String {
+    switch target.app.desktopMode {
+    case "automatic": "desktop-auto.png"
+    case "extended": "desktop-extend.png"
+    case "exclusive": "desktop-replace.png"
+    default: ""
+    }
+  }
+
+  private var canResetCover: Bool {
+    switch coverChange {
+    case .new: true
+    case .reset: false
+    case nil: target.app.imagePath != defaultImagePath
+    }
   }
 
   var body: some View {
@@ -678,42 +507,20 @@ struct AppEditorSheet: View {
           }
         }
 
+        Section("Cover") {
+          coverRow
+        }
+
         Section("Advanced") {
           TextField(String(localized: "Foreground Command"), text: $primaryCommand)
-          ForEach(Array(prepCmds.enumerated()), id: \.element.id) { idx, _ in
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                TextField(String(localized: "Before Launch Command"), text: Binding(
-                  get: { prepCmds.indices.contains(idx) ? prepCmds[idx].doCmd : "" },
-                  set: { if prepCmds.indices.contains(idx) { prepCmds[idx].doCmd = $0 } }
-                ))
-                Button(role: .destructive) {
-                  prepCmds.remove(at: idx)
-                } label: {
-                  Image(systemName: "minus.circle")
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Remove")
-              }
-              TextField(String(localized: "After Exit Command"), text: Binding(
-                get: { prepCmds.indices.contains(idx) ? prepCmds[idx].undoCmd : "" },
-                set: { if prepCmds.indices.contains(idx) { prepCmds[idx].undoCmd = $0 } }
-              ))
-            }
-          }
-          Button {
-            prepCmds.append(AppPrepCommand())
-          } label: {
-            Label("Add Prep Command Pair", systemImage: "plus")
-          }
-          .controlSize(.small)
+          PrepCommandRows(commands: $prepCmds)
           Toggle("End App When Paused", isOn: $terminateOnPause)
           Toggle("Skip Global Prep Commands", isOn: $excludeGlobalPrep)
+          Toggle("Skip Device Commands", isOn: $skipDeviceCommands)
         }
       }
       .formStyle(.grouped)
-      .frame(height: 390)
+      .frame(height: 450)
 
       HStack {
         Button("Cancel") { dismiss() }
@@ -730,6 +537,71 @@ struct AppEditorSheet: View {
     }
     .padding(20)
     .frame(width: 500)
+    .task {
+      savedCover = await model.appCover(for: target.app).flatMap(NSImage.init(data:))
+    }
+  }
+
+  private var coverRow: some View {
+    HStack(spacing: 14) {
+      Group {
+        if let shownCover {
+          Image(nsImage: shownCover).resizable().scaledToFill()
+        } else {
+          Image(systemName: "photo")
+            .font(.title2)
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.quaternary)
+        }
+      }
+      .frame(width: 60, height: 80)
+      .clipShape(.rect(cornerRadius: 6))
+      .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 8) {
+          Button("Choose Image…") { pickCover() }
+          Button("Use App Icon") {
+            if let bundlePath { useIcon(ofAppAt: bundlePath) }
+          }
+          .disabled(bundlePath == nil)
+          if canResetCover {
+            Button("Reset") {
+              coverChange = .reset
+              coverError = false
+            }
+          }
+        }
+        .controlSize(.small)
+        if coverError {
+          Text("Couldn't read that image.")
+            .font(.caption)
+            .foregroundStyle(.red)
+        } else {
+          Text("Shown in VoidLink's app list. Portrait images, 3:4, fit best.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+    }
+  }
+
+  private func pickCover() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.image]
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let data = AppCover.png(fromImageAt: url)
+    coverError = data == nil
+    if let data { coverChange = .new(data) }
+  }
+
+  private func useIcon(ofAppAt path: String) {
+    let data = AppCover.png(forAppAt: path)
+    coverError = data == nil
+    if let data { coverChange = .new(data) }
   }
 
   private func pickMacApplication() {
@@ -748,6 +620,10 @@ struct AppEditorSheet: View {
     }
     let escaped = url.path.replacingOccurrences(of: "\"", with: "\\\"")
     detachedCommand = "open -a \"\(escaped)\""
+    // An entry without a cover of its own gets the app's icon.
+    if target.app.imagePath.isEmpty, coverChange == nil {
+      useIcon(ofAppAt: url.path)
+    }
   }
 
   private func save() {
@@ -761,19 +637,131 @@ struct AppEditorSheet: View {
     updated.cmd = primaryCommand.trimmingCharacters(in: .whitespacesAndNewlines)
     updated.workingDir = workingDir.trimmingCharacters(in: .whitespacesAndNewlines)
     updated.virtualDisplayLayout = layout.isEmpty ? nil : layout
-    updated.prepCmds = prepCmds
-      .map {
-        AppPrepCommand(
-          doCmd: $0.doCmd.trimmingCharacters(in: .whitespacesAndNewlines),
-          undoCmd: $0.undoCmd.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-      }
-      .filter { !$0.doCmd.isEmpty || !$0.undoCmd.isEmpty }
+    updated.prepCmds = prepCmds.trimmed
     updated.terminateOnPause = terminateOnPause
     updated.excludeGlobalPrepCmd = excludeGlobalPrep
+    updated.allowClientCommands = !skipDeviceCommands
+    var cover: Data?
+    switch coverChange {
+    case .new(let data): cover = data
+    case .reset: updated.imagePath = defaultImagePath
+    case nil: break
+    }
 
     Task {
-      let ok = await model.saveApp(updated, index: target.index)
+      let ok = await model.saveApp(updated, index: target.index, cover: cover)
+      saving = false
+      if ok { dismiss() }
+    }
+  }
+}
+
+extension [AppPrepCommand] {
+  /// The commands without surrounding blanks, and without pairs left empty.
+  fileprivate var trimmed: [AppPrepCommand] {
+    map {
+      AppPrepCommand(
+        doCmd: $0.doCmd.trimmingCharacters(in: .whitespacesAndNewlines),
+        undoCmd: $0.undoCmd.trimmingCharacters(in: .whitespacesAndNewlines)
+      )
+    }
+    .filter { !$0.doCmd.isEmpty || !$0.undoCmd.isEmpty }
+  }
+}
+
+/// Form rows that edit pairs of commands: one run before launch, one after exit.
+private struct PrepCommandRows: View {
+  @Binding var commands: [AppPrepCommand]
+  @State private var shortcuts: [String] = []
+
+  var body: some View {
+    ForEach(Array(commands.enumerated()), id: \.element.id) { idx, _ in
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          CommandField(title: "Before Launch Command", text: Binding(
+            get: { commands.indices.contains(idx) ? commands[idx].doCmd : "" },
+            set: { if commands.indices.contains(idx) { commands[idx].doCmd = $0 } }
+          ), shortcuts: shortcuts)
+          Button(role: .destructive) {
+            commands.remove(at: idx)
+          } label: {
+            Image(systemName: "minus.circle")
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.borderless)
+          .help("Remove")
+        }
+        CommandField(title: "After Exit Command", text: Binding(
+          get: { commands.indices.contains(idx) ? commands[idx].undoCmd : "" },
+          set: { if commands.indices.contains(idx) { commands[idx].undoCmd = $0 } }
+        ), shortcuts: shortcuts)
+      }
+    }
+    Button {
+      commands.append(AppPrepCommand())
+    } label: {
+      Label("Add Prep Command Pair", systemImage: "plus")
+    }
+    .controlSize(.small)
+    .task { shortcuts = await ShortcutCommand.names() }
+  }
+}
+
+/// Edit the commands that run before and after every app (`global_prep_cmd`).
+struct GlobalPrepCommandsSheet: View {
+  let model: AppModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var commands: [AppPrepCommand]
+  @State private var saving = false
+
+  init(model: AppModel) {
+    self.model = model
+    let saved = model.config?.globalPrepCmds ?? []
+    _commands = State(initialValue: saved.isEmpty ? [AppPrepCommand()] : saved)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Global Prep Commands")
+          .font(.headline)
+        Text("Run before and after every app, desktops included, unless the app skips them. The stream waits for commands before launch, and doesn't start if one fails.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      Form {
+        Section {
+          PrepCommandRows(commands: $commands)
+        } footer: {
+          CommandHint()
+        }
+      }
+      .formStyle(.grouped)
+      .frame(height: 260)
+
+      HStack {
+        Button("Cancel") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Spacer()
+        if saving {
+          ProgressView().controlSize(.small).padding(.trailing, 4)
+        }
+        Button("Save") { save() }
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut(.defaultAction)
+          .disabled(saving || model.phase != .running)
+      }
+    }
+    .padding(20)
+    .frame(width: 500)
+  }
+
+  private func save() {
+    saving = true
+    Task {
+      let ok = await model.setGlobalPrepCommands(commands.trimmed)
       saving = false
       if ok { dismiss() }
     }
@@ -842,10 +830,14 @@ private struct MacAppScannerSheet: View {
               }
               let added = isAlreadyAdded(item)
               HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: item.bundleURL.path))
-                  .resizable()
-                  .interpolation(.high)
-                  .frame(width: 26, height: 26)
+                Group {
+                  if let image = AppCover.icon(at: item.bundleURL.path) {
+                    Image(nsImage: image).resizable().interpolation(.high)
+                  } else {
+                    Image(systemName: "app")
+                  }
+                }
+                .frame(width: 26, height: 26)
                 VStack(alignment: .leading, spacing: 1) {
                   Text(verbatim: item.name)
                     .font(.callout.weight(.medium))
@@ -866,7 +858,7 @@ private struct MacAppScannerSheet: View {
                     addingIDs.insert(item.id)
                     let entry = AppEntry(name: item.name, detached: [item.launchCommand])
                     Task {
-                      await model.saveApp(entry, index: nil)
+                      await model.saveApp(entry, index: nil, cover: AppCover.png(forAppAt: item.bundleURL.path))
                       addingIDs.remove(item.id)
                     }
                   }
