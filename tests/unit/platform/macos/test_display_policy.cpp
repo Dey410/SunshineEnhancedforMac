@@ -12,6 +12,9 @@
 #include <map>
 #include <optional>
 #include <vector>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 // local includes
 #include <src/platform/macos/display_policy.h>
@@ -218,6 +221,106 @@ namespace {
   };
 }  // namespace
 
+TEST(MacosSafeguards, SpawnedHelperKeepsLockAfterParentCloses) {
+  const auto path = std::filesystem::temp_directory_path() / ("sunshine-restore-" + std::to_string(getpid()));
+  restore_lock_t session, reconnect;
+  ASSERT_TRUE(session.try_acquire(path));
+  int pipe_fds[2];
+  ASSERT_EQ(pipe(pipe_fds), 0);
+  ASSERT_EQ(fcntl(pipe_fds[1], F_SETFD, FD_CLOEXEC), 0);
+  // Use the actual spawn actions. The shell waits for stdin EOF in place of AppKit.
+  pid_t child = -1;
+  ASSERT_EQ(spawn_restore_helper(child, "/bin/sh", "-s", session.fd(), pipe_fds[0], {1}), 0);
+  close(pipe_fds[0]);
+  session.release();
+  EXPECT_FALSE(reconnect.try_acquire(path));
+  close(pipe_fds[1]);
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  EXPECT_TRUE(reconnect.try_acquire(path));
+  std::filesystem::remove(path);
+}
+
+TEST(MacosSafeguards, RetriesUnlockedWithFreshMarkerAndStopsWhenRemoved) {
+  const auto path = std::filesystem::temp_directory_path() / ("sunshine-retry-" + std::to_string(getpid()));
+  restore_lock_t helper, probe;
+  ASSERT_TRUE(helper.try_acquire(path));
+  std::vector<display_id_t> marker {1};
+  std::vector<std::chrono::seconds> delays;
+  int attempts = 0;
+  restore_with_backoff(helper, path, marker, [&] {
+    EXPECT_FALSE(probe.try_acquire(path));
+    return marker;
+  }, [&](const auto &ids) {
+    EXPECT_FALSE(probe.try_acquire(path));
+    EXPECT_EQ(ids, marker);
+    return ++attempts > 12;  // Bound the test even if a missing marker is ignored.
+  }, [&](auto delay) {
+    EXPECT_TRUE(probe.try_acquire(path));
+    probe.release();
+    delays.push_back(delay);
+    if (attempts == 12) marker.clear();
+    else ++marker.front();
+  });
+  EXPECT_EQ(attempts, 12);
+  EXPECT_EQ(delays, (std::vector<std::chrono::seconds> {5s, 10s, 20s, 40s, 60s, 60s, 60s, 60s, 60s, 60s, 60s, 60s}));
+  std::filesystem::remove(path);
+}
+
+TEST(MacosSafeguards, ReconnectDuringBackoffStopsHelperBeforeReadingMarker) {
+  const auto path = std::filesystem::temp_directory_path() / ("sunshine-reconnect-" + std::to_string(getpid()));
+  restore_lock_t helper, reconnect;
+  ASSERT_TRUE(helper.try_acquire(path));
+  int attempts = 0;
+  restore_with_backoff(helper, path, {1}, [&] {
+    EXPECT_EQ(attempts, 0) << "must not read the new session's marker";
+    return std::vector<display_id_t> {};
+  }, [&](const auto &ids) {
+    EXPECT_EQ(ids, (std::vector<display_id_t> {1}));
+    return ++attempts > 1;
+  }, [&](auto) {
+    EXPECT_TRUE(reconnect.try_acquire(path));
+  });
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(helper.fd(), -1);
+  std::filesystem::remove(path);
+}
+
+TEST(MacosSafeguards, FailedTakeoverKeepsHelperForInheritedDisplays) {
+  fake_safeguards_t fake;
+  fake.turn_off_fails = true;
+  restore_helper_t helper;
+  EXPECT_EQ(cover_and_turn_off(fake.ops(), helper, {1}, {1, 2}, {2}), cover_result_e::turn_off_failed);
+  EXPECT_EQ(fake.marker, (std::vector<display_id_t> {1}));
+  ASSERT_TRUE(helper.running());
+  EXPECT_TRUE(fake.helpers_stopped.empty());
+  const auto path = std::filesystem::temp_directory_path() / ("sunshine-rollback-" + std::to_string(getpid()));
+  restore_lock_t lock;
+  ASSERT_TRUE(lock.try_acquire(path));
+  std::vector<display_id_t> restored;
+  restore_with_backoff(lock, path, fake.helpers_started.front(), [&] { return *fake.marker; },
+                       [&](const auto &ids) {
+                         restored = ids;
+                         return true;
+                       }, [](auto) { ADD_FAILURE(); });
+  EXPECT_EQ(restored, (std::vector<display_id_t> {1}));
+  std::filesystem::remove(path);
+}
+
+TEST(MacosSafeguards, ReconnectPreservesDisplaysMissingFromTheOnlineList) {
+  fake_safeguards_t fake;
+  restore_helper_t helper;
+  const std::vector<display_id_t> previous {1};
+  const auto plan = plan_exclusive_layout({2, 3}, {3}, previous);
+  auto covered = previous;
+  covered.insert(covered.end(), plan.newly_tracked.begin(), plan.newly_tracked.end());
+  EXPECT_EQ(cover_and_turn_off(fake.ops(), helper, previous, covered, plan.turn_off), cover_result_e::turned_off);
+  EXPECT_EQ(fake.marker, (std::vector<display_id_t> {1, 2}));
+  EXPECT_EQ(fake.helpers_started, (std::vector<std::vector<display_id_t>> {{1, 2}}));
+  EXPECT_EQ(fake.turned_off, (std::vector<std::vector<display_id_t>> {{2}}));
+}
+
 TEST(MacosSafeguards, InitialSetupCoversBeforeTurningOff) {
   fake_safeguards_t fake;
   restore_helper_t helper;
@@ -343,6 +446,8 @@ namespace {
         .is_gone = [this](const display_id_t id) {
           return std::find(gone.begin(), gone.end(), id) != gone.end();
         },
+        .is_asleep = [](display_id_t) { return false; },
+        .wake = [] {},
         .enable = [this](const display_id_t id) {
           requests.push_back(id);
           if (ignored_requests > 0) {
@@ -368,6 +473,32 @@ namespace {
     }
   };
 }  // namespace
+
+TEST(MacosTurnBackOn, WakesAnActivePhysicalDisplayEvenWithAnAwakeMainDisplay) {
+  fake_slow_displays_t displays;
+  displays.active = {1, 2};
+  auto ops = displays.ops();
+  int wakes = 0;
+  ops.is_asleep = [&](auto id) { return id == 2 && wakes < 2; };
+  ops.wake = [&] { ++wakes; };
+  EXPECT_TRUE(turn_back_on(ops, {1, 2}));
+  EXPECT_EQ(wakes, 2);
+  EXPECT_TRUE(displays.requests.empty());
+}
+
+TEST(MacosTurnBackOn, StillAsleepAfterEnableIsNotSuccessAndHelperRetriesWake) {
+  fake_slow_displays_t displays;
+  displays.wake_delay[1] = 100ms;
+  auto ops = displays.ops();
+  int wakes = 0;
+  ops.is_asleep = [&](auto) { return wakes < 3; };
+  ops.wake = [&] { ++wakes; };
+  EXPECT_FALSE(turn_back_on(ops, {1}));
+  EXPECT_EQ(wakes, 2);
+  EXPECT_TRUE(turn_back_on(ops, {1}));
+  EXPECT_EQ(wakes, 3);
+  EXPECT_EQ(displays.requests.size(), 1u);
+}
 
 TEST(MacosTurnBackOn, LeavesDisplaysThatAreAlreadyOnAlone) {
   // Enabling a display that's already on fails, so it isn't asked.

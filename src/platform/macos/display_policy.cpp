@@ -10,8 +10,15 @@
 #include <system_error>
 #include <utility>
 
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 // local includes
 #include "display_policy.h"
+
+extern char **environ;
 
 namespace platf::macos_display_policy {
   namespace {
@@ -54,6 +61,85 @@ namespace platf::macos_display_policy {
     return plan;
   }
 
+  restore_lock_t::~restore_lock_t() {
+    release();
+  }
+
+  void restore_lock_t::release() {
+    // Never LOCK_UN: the helper may still own a duplicate after the parent closes.
+    if (descriptor >= 0) close(std::exchange(descriptor, -1));
+  }
+
+  bool restore_lock_t::try_acquire(const std::filesystem::path &path) {
+    if (descriptor >= 0) return true;
+    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+      close(fd);
+      return false;
+    }
+    descriptor = fd;
+    return true;
+  }
+
+  int spawn_restore_helper(int &pid, const char *executable, std::string_view mode, int lock_fd, int pipe_fd, const std::vector<display_id_t> &ids) {
+    // The service can itself start without stdin. Copy the lock first, to
+    // a descriptor distinct from both sources, before installing the pipe.
+    int child_lock = 3;
+    while (child_lock == lock_fd || child_lock == pipe_fd) ++child_lock;
+    std::vector<std::string> args {executable, std::string {mode}, std::to_string(child_lock)};
+    for (const auto id : ids) {
+      args.push_back(std::to_string(id));
+    }
+    std::vector<char *> argv;
+    for (auto &arg : args) {
+      argv.push_back(arg.data());
+    }
+    argv.push_back(nullptr);
+
+    // Inherit only stdin and the session's flock. Keep the lock across EOF, even if
+    // the service dies before the helper starts or while it is being replaced.
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    int result = posix_spawn_file_actions_adddup2(&actions, lock_fd, child_lock);
+    if (!result) {
+      result = posix_spawn_file_actions_adddup2(&actions, pipe_fd, STDIN_FILENO);
+    }
+
+    if (!result) {
+      result = posix_spawn(&pid, executable, &actions, &attributes, argv.data(), environ);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    return result;
+  }
+
+  void restore_with_backoff(restore_lock_t &lock, const std::filesystem::path &lock_path,
+                            std::vector<display_id_t> ids,
+                            const std::function<std::vector<display_id_t>()> &read_marker,
+                            const std::function<bool(const std::vector<display_id_t> &)> &restore,
+                            const std::function<void(std::chrono::seconds)> &wait) {
+    using namespace std::chrono_literals;
+    // The marker can grow during hotplug or shrink on a failed takeover.
+    // Only the inherited first attempt may fall back to argv if it is lost.
+    auto marked = read_marker();
+    if (!marked.empty()) ids = std::move(marked);
+    auto delay = 5s;
+    while (!ids.empty() && !restore(ids)) {
+      lock.release();
+      wait(delay);
+      // Someone may be back at a Mac whose only monitor is still off, so never wait long.
+      delay = std::min(delay * 2, 60s);
+      if (!lock.try_acquire(lock_path)) return;
+      ids = read_marker();
+    }
+  }
+
   cover_result_e cover_and_turn_off(const safeguard_ops_t &ops, restore_helper_t &helper, const std::vector<display_id_t> &previously_covered, const std::vector<display_id_t> &covered, const std::vector<display_id_t> &turn_off) {
     // Put the marker back as it was: it may now be partly written. If that fails too, it lists
     // displays that are already on, which the next launch skips.
@@ -75,9 +161,14 @@ namespace platf::macos_display_policy {
       return cover_result_e::safeguards_failed;
     }
     if (!ops.turn_off(turn_off)) {
-      // Nothing more is off, so the current helper still covers everything.
-      ops.stop_helper(next, true);
       restore_marker();
+      // On takeover the old helper may already have observed our lock and
+      // exited. Keep its replacement responsible for the inherited displays.
+      if (!previously_covered.empty() && !helper.running()) {
+        helper = next;
+      } else {
+        ops.stop_helper(next, true);
+      }
       return cover_result_e::turn_off_failed;
     }
     auto previous = std::exchange(helper, next);
@@ -103,21 +194,34 @@ namespace platf::macos_display_policy {
 
     // One request per display: one that fails, like one removed since, would otherwise fail them all.
     // Enabling a display that's already on fails too, so those are skipped.
-    auto off = still_off();
-    if (off.empty()) {
-      return true;
+    const auto off = still_off();
+    if (!off.empty()) {
+      for (const auto id : off) {
+        (void) ops.enable(id);
+      }
+      const auto first_wait = timeout * 2 / 3;
+      if (!ops.wait(all_back, first_wait)) {
+        for (const auto id : still_off()) {
+          (void) ops.enable(id);
+        }
+        ops.wait(all_back, timeout - first_wait);
+      }
     }
-    for (const auto id : off) {
-      (void) ops.enable(id);
-    }
-    const auto first_wait = timeout * 2 / 3;
-    if (ops.wait(all_back, first_wait)) {
-      return true;
-    }
-    for (const auto id : still_off()) {
-      (void) ops.enable(id);
-    }
-    return ops.wait(all_back, timeout - first_wait);
+
+    // An awake virtual main display says nothing about the physical ones.
+    const auto awake = [&]() {
+      return std::all_of(ids.begin(), ids.end(), [&](const auto id) {
+        return ops.is_gone(id) || (ops.is_active(id) && !ops.is_asleep(id));
+      });
+    };
+    if (awake()) return true;
+    if (std::none_of(ids.begin(), ids.end(), [&](auto id) {
+          return !ops.is_gone(id) && ops.is_asleep(id);
+        })) return false;
+    ops.wake();
+    if (ops.wait(awake, std::chrono::seconds(2))) return true;
+    ops.wake();
+    return ops.wait(awake, std::chrono::seconds(3));
   }
 
   int scale_percent(const int configured_percent, const int width, const int height) {

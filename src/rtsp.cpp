@@ -48,6 +48,7 @@ extern "C" {
 #include "video.h"
 #include "platform/macos/virtual_microphone.h"
 #include "usb_stream_tunnel.h"
+#include "voidlink_input.h"
 
 namespace asio = boost::asio;
 
@@ -1982,7 +1983,13 @@ namespace rtsp_stream {
     }
 
     // Tell the client about our supported features
-    ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
+    const auto caps = platf::get_capabilities();
+    ss << "a=x-ss-general.featureFlags:" << (uint32_t) caps << std::endl;
+#ifdef __APPLE__
+    voidlink::write_capabilities(ss, config::input.mouse && platf::can_post_trackpad_events(),
+                                 (caps & platf::platform_caps::pen_touch) && (session->perm & crypto::PERM::input_pen) != crypto::PERM::_no,
+                                 (session->perm & crypto::PERM::input_mouse) != crypto::PERM::_no);
+#endif
     ss << "a=x-ss-video.captureTiming:1" << std::endl;
 
     // Always request new control stream encryption if the client supports it

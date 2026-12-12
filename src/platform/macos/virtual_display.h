@@ -187,7 +187,7 @@ namespace platf::macos_virtual_display {
   inline constexpr std::string_view restore_watchdog_arg = "--macos-display-restore-watchdog";
 
   /**
-   * @brief Entry point for the restore helper (argv: executable, restore_watchdog_arg, display ids...).
+   * @brief Entry point for the restore helper (argv: executable, restore_watchdog_arg, inherited lock fd, display ids...).
    * @return Process exit code.
    */
   int run_restore_watchdog(int argc, char *argv[]);

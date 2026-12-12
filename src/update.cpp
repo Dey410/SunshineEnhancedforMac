@@ -42,7 +42,7 @@ namespace update {
     return total;
   }
 
-  static update_check::result_e download_json(const std::string &url, std::string &out_json) {
+  static update_check::result_e download_json(const std::string &url, std::string &out_json, long timeout_ms = 20000L) {
     out_json.clear();
     CURL *curl = curl_easy_init();
     if (!curl) {
@@ -68,7 +68,7 @@ namespace update {
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
 #endif
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_to_string);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out_json);
     char errbuf[CURL_ERROR_SIZE] = {0};
@@ -110,9 +110,13 @@ namespace update {
     // Commit the list only after every page succeeds. A rate-limited partial list
     // must never be used to announce an update or reuse an earlier candidate.
     nlohmann::json releases = nlohmann::json::array();
+    // Share one time budget across pages so the console can wait for the whole check.
+    const auto deadline = std::chrono::steady_clock::now() + 20s;
     for (int page = 1; page <= 10; ++page) {
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (remaining <= 0ms) return update_check::result_e::failed;
       std::string data;
-      const auto result = download_json("https://api.github.com/repos/" + owner + "/" + repo + "/releases?per_page=100&page=" + std::to_string(page), data);
+      const auto result = download_json("https://api.github.com/repos/" + owner + "/" + repo + "/releases?per_page=100&page=" + std::to_string(page), data, static_cast<long>(remaining.count()));
       if (result != update_check::result_e::ok) return result;
       auto batch = nlohmann::json::parse(data, nullptr, false);
       if (!batch.is_array()) return update_check::result_e::failed;
@@ -191,12 +195,12 @@ namespace update {
         }
       }
       if (result != update_check::result_e::ok) {
-        state.last_check_result = result;
+        state.publish(result);
         return;
       }
       auto j = nlohmann::json::parse(releases_json);
       if (!j.is_array()) {
-        state.last_check_result = update_check::result_e::failed;
+        state.publish(update_check::result_e::failed);
         return;
       }
       const auto stable = release_selection::select(j, PROJECT_VERSION, false);
@@ -224,17 +228,16 @@ namespace update {
         }
         return result;
       };
-      state.latest_release = info(stable);
-      state.latest_prerelease = (!any.is_null() && any.value("prerelease", false)) ? info(any) : release_info_t {};
+      state.publish(update_check::result_e::ok, info(stable),
+                    (!any.is_null() && any.value("prerelease", false)) ? info(any) : release_info_t {});
       state.last_check_time = std::chrono::steady_clock::now();
-      state.last_check_result = update_check::result_e::ok;
 
       if (!any.is_null()) {
         notify_new_version(any.value("tag_name", ""), any.value("prerelease", false));
       }
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "Update check failed: "sv << e.what();
-      state.last_check_result = update_check::result_e::failed;
+      state.publish(update_check::result_e::failed);
     }
   }
 

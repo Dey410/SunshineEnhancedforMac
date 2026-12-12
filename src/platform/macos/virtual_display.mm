@@ -54,7 +54,6 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -70,8 +69,6 @@
 #include "src/utility.h"
 #include "src/video.h"
 #include "virtual_display.h"
-
-extern char **environ;
 
 // Private CoreGraphics interfaces (macOS 11+), instantiated through NSClassFromString().
 @interface CGVirtualDisplayDescriptor: NSObject
@@ -357,6 +354,8 @@ namespace platf::macos_virtual_display {
         {
           .is_active = is_active,
           .is_gone = is_gone,
+          .is_asleep = [](auto id) { return CGDisplayIsAsleep(id); },
+          .wake = [] { platf::request_display_wake(); },
           .enable = [](const CGDirectDisplayID id) {
             return set_displays_enabled({id}, true);
           },
@@ -605,6 +604,7 @@ namespace platf::macos_virtual_display {
       bool exclusive = false;  ///< The exclusive layout is in effect: only Sunshine Enhanced's displays stay on.
       std::vector<CGDirectDisplayID> turned_off;  ///< Physical displays to turn back on.
       std::shared_ptr<saved_modes_t> turned_off_modes;  ///< Their modes and HDR states from before.
+      macos_display_policy::restore_lock_t restore_lock;
       watchdog_t watchdog;
       /// Bounds how often displays that keep coming back on get turned off again. Opening the lid
       /// can take two: one right away, and one once the changes settle.
@@ -625,7 +625,7 @@ namespace platf::macos_virtual_display {
     std::atomic<std::uint64_t> current_scale_generation {0};
     std::atomic<int> current_scale_percent {0};
 
-    watchdog_t start_watchdog(const std::vector<CGDirectDisplayID> &ids) {
+    watchdog_t start_watchdog(int lock_fd, const std::vector<CGDirectDisplayID> &ids) {
       int fds[2];
       if (pipe(fds) != 0) {
         BOOST_LOG(warning) << "Virtual display: couldn't start the restore helper: "sv << std::strerror(errno);
@@ -645,29 +645,8 @@ namespace platf::macos_virtual_display {
         return {};
       }
 
-      std::vector<std::string> args {executable, std::string {restore_watchdog_arg}};
-      for (const auto id : ids) {
-        args.push_back(std::to_string(id));
-      }
-      std::vector<char *> argv;
-      for (auto &arg : args) {
-        argv.push_back(arg.data());
-      }
-      argv.push_back(nullptr);
-
-      // Inherit only the pipe (as stdin): an inherited listening socket would keep Sunshine Enhanced's
-      // ports busy after a crash.
-      posix_spawnattr_t attributes;
-      posix_spawnattr_init(&attributes);
-      posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
-      posix_spawn_file_actions_t actions;
-      posix_spawn_file_actions_init(&actions);
-      posix_spawn_file_actions_adddup2(&actions, fds[0], STDIN_FILENO);
-
       pid_t pid = -1;
-      const int result = posix_spawn(&pid, executable, &actions, &attributes, argv.data(), environ);
-      posix_spawn_file_actions_destroy(&actions);
-      posix_spawnattr_destroy(&attributes);
+      const int result = macos_display_policy::spawn_restore_helper(pid, executable, restore_watchdog_arg, lock_fd, fds[0], ids);
       close(fds[0]);
 
       if (result != 0) {
@@ -704,18 +683,29 @@ namespace platf::macos_virtual_display {
       }
     }
 
+    // Close our duplicate before signaling EOF. Otherwise even a sleeping
+    // helper would keep the next session out through our copy of the lock.
+    bool hand_off_restore(macos_display_policy::restore_lock_t &lock, watchdog_t &helper, const std::vector<CGDirectDisplayID> &ids) {
+      if (!helper.running()) helper = start_watchdog(lock.fd(), ids);
+      if (!helper.running()) return false;
+      lock.release();
+      stop_watchdog(helper, false);
+      return true;
+    }
+
     /// The safeguards and display changes macos_display_policy::cover_and_turn_off() makes.
-    const macos_display_policy::safeguard_ops_t &safeguard_ops() {
-      static const macos_display_policy::safeguard_ops_t ops {
+    macos_display_policy::safeguard_ops_t safeguard_ops(const virtual_display_t &display) {
+      return {
         .write_marker = write_marker,
         .remove_marker = remove_marker,
-        .start_helper = start_watchdog,
+        .start_helper = [fd = display.restore_lock.fd()](const auto &ids) {
+          return start_watchdog(fd, ids);
+        },
         .stop_helper = stop_watchdog,
         .turn_off = [](const std::vector<CGDirectDisplayID> &ids) {
-          return set_displays_enabled(ids, false);
+          return ids.empty() || set_displays_enabled(ids, false);
         },
       };
-      return ops;
     }
 
     /// The displays the exclusive layout keeps on, and whether a Remote Monitor is still being made.
@@ -726,9 +716,20 @@ namespace platf::macos_virtual_display {
         return false;
       }
 
+      // Never change displays or replace the marker while an earlier helper is
+      // still restoring. If it stalls, fall back to non-exclusive streaming.
+      const auto path = marker_path().string() + ".lock";
+      if (!wait_until([&] { return display.restore_lock.try_acquire(path); }, 22s)) {
+        return false;
+      }
+      // A failed restore can leave displays absent from the online list. Adopt
+      // those displays (including a closed lid) even if nothing new needs disabling.
+      const auto previous = read_marker();
       const auto online = display_list(CGGetOnlineDisplayList);
       const auto [keep_on, pending] = exclusive_keep_on(display.id, online);
-      auto others = macos_display_policy::plan_exclusive_layout(online, keep_on, {}, pending).turn_off;
+      const auto plan = macos_display_policy::plan_exclusive_layout(online, keep_on, previous, pending);
+      auto others = previous;
+      others.insert(others.end(), plan.newly_tracked.begin(), plan.newly_tracked.end());
       if (others.empty()) {
         // Such as a MacBook with its lid closed, or while a Remote Monitor is still being made:
         // displays that come on later are turned off then.
@@ -743,7 +744,13 @@ namespace platf::macos_virtual_display {
       for (const auto id : others) {
         display.turned_off_modes->add(id);
       }
-      if (macos_display_policy::cover_and_turn_off(safeguard_ops(), display.watchdog, {}, others, others) != macos_display_policy::cover_result_e::turned_off) {
+      if (macos_display_policy::cover_and_turn_off(safeguard_ops(display), display.watchdog, previous, others, plan.turn_off) != macos_display_policy::cover_result_e::turned_off) {
+        if (previous.empty()) {
+          display.restore_lock.release();
+        } else if (!hand_off_restore(display.restore_lock, display.watchdog, previous)) {
+          // No child could start. Retain responsibility through teardown.
+          display.turned_off = previous;
+        }
         return false;
       }
       display.exclusive = true;
@@ -1135,6 +1142,22 @@ namespace platf::macos_virtual_display {
       return result;
     }
 
+    // ARC keeps the last usable display alive while the helper retries. Never
+    // block the stream mutex on a stuck monitor, or issue changes from here.
+    void hold_until_awake(CGVirtualDisplay *screen, std::vector<CGDirectDisplayID> ids) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), reconcile_queue(), ^{
+        if (current_id.load() != kCGNullDirectDisplay) {
+          return;  // A new virtual display has taken over.
+        }
+        const auto online = split_offline(ids).first;
+        if (std::any_of(online.begin(), online.end(), [](auto id) {
+              return !is_gone(id) && (!is_active(id) || CGDisplayIsAsleep(id));
+            })) {
+          hold_until_awake(screen, ids);
+        }
+      });
+    }
+
     virtual_display_t::~virtual_display_t() {
       auto other_modes = std::make_shared<saved_modes_t>();
       bool restored = true;
@@ -1142,29 +1165,26 @@ namespace platf::macos_virtual_display {
         // A stream can end while the Mac is half-awake, where displays never come back online.
         platf::wake_displays();
         const auto [online, offline] = split_offline(turned_off);
-        // The virtual display goes away after this, so a physical display that's active but still
-        // asleep isn't back yet: with nothing else on, macOS stops WindowServer for a stuck display.
-        const auto all_back = [&online]() {
-          return std::all_of(online.begin(), online.end(), [](const CGDirectDisplayID id) {
-            return is_gone(id) || (is_active(id) && !CGDisplayIsAsleep(id));
-          });
-        };
-        const bool turned_on = turn_on(online);
-        restored = turned_on && wait_until(all_back, 5s);
+        restored = turn_on(online);
         if (restored) {
           settle_marker(offline);
           BOOST_LOG(info) << "Virtual display: physical displays turned back on"sv;
-        } else if (turned_on) {
-          BOOST_LOG(error) << "Virtual display: physical displays "sv << format_ids(online) << " are back on but still asleep; the restore helper will retry"sv;
         } else {
-          BOOST_LOG(error) << "Virtual display: physical displays "sv << format_ids(online) << " are still off after "sv
-                           << macos_display_policy::turn_on_timeout.count() << " ms; the restore helper will retry"sv;
+          BOOST_LOG(error) << "Virtual display: physical displays "sv << format_ids(online)
+                           << " still off or asleep; the restore helper will retry"sv;
         }
       }
-      stop_watchdog(watchdog, restored);
+      if (restored) {
+        stop_watchdog(watchdog, true);
+      } else if (!hand_off_restore(restore_lock, watchdog, turned_off)) {
+        BOOST_LOG(error) << "Virtual display: no restore helper available; keeping the marker"sv;
+      }
 
+      if (!restored) {
+        hold_until_awake(display, turned_off);
+      }
       display = nil;
-      if (id != kCGNullDirectDisplay) {
+      if (restored && id != kCGNullDirectDisplay) {
         wait_until([id = id]() {
           return !is_active(id);
         },
@@ -1725,7 +1745,7 @@ namespace platf::macos_virtual_display {
         for (const auto id : plan.newly_tracked) {
           display.turned_off_modes->add(id);
         }
-        result = macos_display_policy::cover_and_turn_off(safeguard_ops(), display.watchdog, display.turned_off, covered, plan.turn_off);
+        result = macos_display_policy::cover_and_turn_off(safeguard_ops(display), display.watchdog, display.turned_off, covered, plan.turn_off);
       } else if (!set_displays_enabled(plan.turn_off, false)) {
         result = cover_result_e::turn_off_failed;
       }
@@ -1837,6 +1857,10 @@ namespace platf::macos_virtual_display {
       if (current_id.load() != kCGNullDirectDisplay) {
         return;
       }
+      macos_display_policy::restore_lock_t lock;
+      if (!lock.try_acquire(marker_path().string() + ".lock")) {
+        return;  // A live session or its helper owns recovery.
+      }
       const auto ids = read_marker();
       if (ids.empty()) {
         return;
@@ -1847,7 +1871,7 @@ namespace platf::macos_virtual_display {
       }
       // Usually a monitor that came on after its stream gave up waiting for it.
       if (std::all_of(online.begin(), online.end(), [](const CGDirectDisplayID id) {
-            return is_active(id) || is_gone(id);
+            return is_gone(id) || (is_active(id) && !CGDisplayIsAsleep(id));
           })) {
         BOOST_LOG(info) << "Virtual display: displays "sv << format_ids(online) << " that an earlier stream turned off are already back on"sv;
         settle_marker(offline);
@@ -1857,7 +1881,12 @@ namespace platf::macos_virtual_display {
       if (turn_on(online)) {
         settle_marker(offline);
       } else {
-        BOOST_LOG(error) << "Virtual display: couldn't turn them back on; logging out and back in will"sv;
+        // The previous helper may have died along with the service. Hand off
+        // the startup lock before returning, just as at the end of a stream.
+        watchdog_t helper;
+        if (!hand_off_restore(lock, helper, ids)) {
+          BOOST_LOG(error) << "Virtual display: restore failed; keeping the marker for the next launch"sv;
+        }
       }
     });
   }
@@ -1869,7 +1898,11 @@ namespace platf::macos_virtual_display {
     std::signal(SIGHUP, SIG_IGN);
 
     std::vector<CGDirectDisplayID> ids;
-    for (int i = 2; i < argc; ++i) {
+    if (argc < 4) return 1;
+    const int inherited = std::atoi(argv[2]);
+    if (inherited < 3 || fcntl(inherited, F_GETFD) == -1) return 1;
+    macos_display_policy::restore_lock_t lock(inherited);
+    for (int i = 3; i < argc; ++i) {
       ids.push_back(static_cast<CGDirectDisplayID>(std::strtoul(argv[i], nullptr, 10)));
     }
 
@@ -1886,18 +1919,21 @@ namespace platf::macos_virtual_display {
     // Display configuration needs an AppKit session.
     ensure_appkit_session();
     pump_events(500ms);
-    // A closed MacBook's built-in display can't come on until the lid opens; the marker keeps it.
-    const auto [online, offline] = split_offline(ids);
-    const bool restored = turn_on(online, pump_until);
-    pump_events(1s);
-    if (restored) {
-      // Not settle_marker(): this process has no log to write to.
-      if (offline.empty()) {
-        remove_marker();
-      } else {
-        write_marker(offline);
-      }
-    }
-    return restored ? 0 : 1;
+    macos_display_policy::restore_with_backoff(
+      lock, marker_path().string() + ".lock", std::move(ids), read_marker,
+      [](const auto &pending) {
+        const auto [online, offline] = split_offline(pending);
+        if (!turn_on(online, pump_until)) return false;
+        pump_events(1s);
+        // Not settle_marker(): this process has no log to write to.
+        if (offline.empty()) {
+          remove_marker();
+        } else {
+          write_marker(offline);
+        }
+        return true;
+      },
+      pump_events);
+    return 0;
   }
 }  // namespace platf::macos_virtual_display

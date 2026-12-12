@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 // local includes
@@ -44,7 +45,15 @@ namespace update {
     release_info_t latest_prerelease;  ///< Latest prerelease info (if enabled)
     std::chrono::steady_clock::time_point last_check_time;  ///< Last time we checked
     std::atomic<bool> check_in_progress {false};  ///< True while a check is running
-    std::atomic<update_check::result_e> last_check_result {update_check::result_e::none};  ///< What the last finished check learned
+    update_check::result_e last_check_result {update_check::result_e::none};
+
+    // Readers (including notification delivery) use this same lock for both candidates.
+    void publish(update_check::result_e result, release_info_t stable = {}, release_info_t preview = {}) {
+      std::lock_guard lock {notification_mutex};
+      latest_release = std::move(stable);
+      latest_prerelease = std::move(preview);
+      last_check_result = result;
+    }
   };
 
   extern state_t state;

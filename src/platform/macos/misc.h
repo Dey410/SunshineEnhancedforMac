@@ -99,6 +99,9 @@ namespace platf {
    */
   bool wake_displays(std::chrono::milliseconds timeout = std::chrono::seconds {5});
 
+  /// Request a wake even when the virtual main display is already awake.
+  bool request_display_wake();
+
   /**
    * @brief Run `handler` whenever the Mac is about to sleep, before letting it sleep.
    * @details For ending streams properly: otherwise a client just sees its stream freeze. The

@@ -1,3 +1,10 @@
 ©2018 Valve Corporation. Steam and the Steam logo are trademarks and/or
 registered trademarks of Valve Corporation in the U.S. and/or other countries. All
 rights reserved.
+
+VoidLink input compatibility (SunshineEnhanced adaptation, 2026-12-12)
+GPL-3.0-only. Protocol and macOS event mapping based on work by True Zhuanjia
+and contributors. Adapted to the existing SunshineEnhanced input queue, gesture
+sender and legacy pen rotation behavior. See src/voidlink_input.h for files.
+https://github.com/The-Fried-Fish/CanvasHost/tree/6c45d78ebed12c92afa4f209d1604eb6115716f0
+https://github.com/TrueZhuangJia/voidlink-c/tree/efed38d070d0a271e56190b3525173b56ef3d102

@@ -1752,6 +1752,7 @@ namespace config {
     std::optional<bool> live_adaptive_pacing;
     std::optional<int> live_macos_virtual_display_scale;
     std::optional<bool> live_macos_enable_discovery;
+    std::optional<std::string> apps_file_to_refresh;
     {
       // Ensure only one apply runs at a time and block session start/resume while applying.
       std::unique_lock<std::shared_mutex> write_gate(g_apply_gate);
@@ -1762,6 +1763,8 @@ namespace config {
         const auto prev_fec_percentage = stream.fec_percentage;
         const auto prev_host_adaptive_pacing = stream.host_adaptive_pacing;
         const auto prev_enable_discovery = sunshine.enable_discovery;
+        const auto prev_prep_cmds = sunshine.prep_cmds;
+        const auto prev_state_cmds = sunshine.state_cmds;
         const auto prev_dd_config_opt = video.dd.configuration_option;
       const auto prev_dd_revert_on_disconnect = video.dd.config_revert_on_disconnect;
       const auto prev_dd_paused_virtual_display_timeout_secs = video.dd.paused_virtual_display_timeout_secs;
@@ -1812,6 +1815,9 @@ namespace config {
         if (sunshine.enable_discovery != prev_enable_discovery) {
           live_macos_enable_discovery = sunshine.enable_discovery;
         }
+        if (sunshine.prep_cmds != prev_prep_cmds || sunshine.state_cmds != prev_state_cmds) {
+          apps_file_to_refresh = stream.file_apps;
+        }
 
         // Check if any DD configuration changed and handle hot-apply when no active sessions
         using dd_cfg_e = config::video_t::dd_t::config_option_e;
@@ -1858,6 +1864,19 @@ namespace config {
     }
     if (live_macos_enable_discovery) {
       platf::publish::set_enabled(*live_macos_enable_discovery);
+    }
+    if (apps_file_to_refresh) {
+      // Each app carries its own copy of the global commands, so the list has to be read again.
+      // The caller may hold the stream lifecycle lock, so leave that to a worker.
+      proc::catalog::defer_refresh(
+        std::move(*apps_file_to_refresh),
+        [](const std::string &path) {
+          proc::refresh(path, false);
+        },
+        [](std::function<void()> refresh, std::chrono::milliseconds delay) {
+          task_pool.pushDelayed(std::move(refresh), delay);
+        }
+      );
     }
   }
 

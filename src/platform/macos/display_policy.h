@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -56,6 +57,33 @@ namespace platf::macos_display_policy {
    */
   exclusive_plan_t plan_exclusive_layout(const std::vector<display_id_t> &active, const std::vector<display_id_t> &keep_on, const std::vector<display_id_t> &tracked, bool defer_untracked = false);
 
+  // A stable sidecar inode, separate from the atomically replaced marker. A spawned
+  // helper inherits the open file description so a crash never opens a handoff gap.
+  class restore_lock_t {
+  public:
+    explicit restore_lock_t(int inherited = -1): descriptor(inherited) {}
+    void release();
+    restore_lock_t(const restore_lock_t &) = delete;
+    restore_lock_t &operator=(const restore_lock_t &) = delete;
+    ~restore_lock_t();
+    bool try_acquire(const std::filesystem::path &path);
+    int fd() const { return descriptor; }
+
+  private:
+    int descriptor = -1;
+  };
+
+  /// Spawn with the control pipe as stdin and the inherited lock descriptor in argv[2].
+  int spawn_restore_helper(int &pid, const char *executable, std::string_view mode, int lock_fd, int pipe_fd, const std::vector<display_id_t> &ids);
+
+  // The first attempt runs under the inherited lock. Only a fresh marker
+  // read under a newly acquired lock can authorize subsequent attempts.
+  void restore_with_backoff(restore_lock_t &lock, const std::filesystem::path &lock_path,
+                            std::vector<display_id_t> ids,
+                            const std::function<std::vector<display_id_t>()> &read_marker,
+                            const std::function<bool(const std::vector<display_id_t> &)> &restore,
+                            const std::function<void(std::chrono::seconds)> &wait);
+
   /// The restore helper, which turns the displays back on if Sunshine Enhanced exits without doing so.
   struct restore_helper_t {
     int pid = -1;
@@ -82,7 +110,7 @@ namespace platf::macos_display_policy {
   enum class cover_result_e {
     turned_off,  ///< The displays are off, and both safeguards cover them.
     safeguards_failed,  ///< Nothing was turned off; the safeguards are as they were.
-    turn_off_failed,  ///< Nothing was turned off; the safeguards are as they were.
+    turn_off_failed,  ///< Marker rolled back. A previously unguarded marker keeps the new helper.
   };
 
   /**
@@ -101,6 +129,8 @@ namespace platf::macos_display_policy {
   struct turn_on_ops_t {
     std::function<bool(display_id_t id)> is_active;  ///< Whether macOS lists it as on.
     std::function<bool(display_id_t id)> is_gone;  ///< Whether it was removed since it was turned off.
+    std::function<bool(display_id_t id)> is_asleep;
+    std::function<void()> wake;
     std::function<bool(display_id_t id)> enable;  ///< Asks macOS to turn it on; returns what macOS answered.
     std::function<bool(const std::function<bool()> &done, std::chrono::milliseconds timeout)> wait;  ///< Whether done() came true in time.
   };
@@ -119,7 +149,7 @@ namespace platf::macos_display_policy {
    *          can do nothing. Each display that's off is asked once; any still off two thirds of the way
    *          through `timeout` are asked again. Displays already on are left alone, and a display
    *          that's been removed counts as back.
-   * @return Whether every display is on, or gone, within `timeout`.
+   * @return Whether every display is awake or gone. Allow an extra 5 s for wake after enabling.
    */
   bool turn_back_on(const turn_on_ops_t &ops, const std::vector<display_id_t> &ids, std::chrono::milliseconds timeout = turn_on_timeout);
 

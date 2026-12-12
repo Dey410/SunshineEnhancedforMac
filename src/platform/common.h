@@ -550,6 +550,7 @@ namespace platf {
     float pressureOrDistance;  // Distance for hover and pressure for contact
     float contactAreaMajor;
     float contactAreaMinor;
+    std::uint16_t barrel_roll {0xffff};  // Independent rotation, or unknown for legacy pens.
   };
 
   class deinit_t {
@@ -1084,6 +1085,9 @@ namespace platf {
   void unicode(input_t &input, char *utf8, int size);
 
   typedef deinit_t client_input_t;
+
+  bool can_post_trackpad_events();
+  void trackpad_update(client_input_t *input, bool rotate, std::uint8_t phase, float delta);
 
   /**
    * @brief Allocate a context to store per-client input data.

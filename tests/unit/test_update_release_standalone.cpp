@@ -10,7 +10,7 @@ static_assert([] {
 }(), "assert must evaluate its argument in this translation unit");
 
 // Standalone regression harness: g++ -std=c++20 -UNDEBUG -I. tests/unit/test_update_release_standalone.cpp
-#include "src/update_check.h"
+#include "src/update.h"
 #include "src/update_release.h"
 #include <cassert>
 #include <iostream>
@@ -50,6 +50,14 @@ json revised_nightly(std::string day, int revision, std::string sha) {
   return result;
 }
 int main() {
+  update::state_t state;
+  for (auto error : {update_check::result_e::failed, update_check::result_e::unavailable}) {
+    state.publish(update_check::result_e::ok, {.version = "2"}, {.version = "3-beta"});
+    assert(state.latest_release.version == "2" && state.latest_prerelease.version == "3-beta");
+    state.publish(error);
+    assert(state.last_check_result == error);
+    assert(state.latest_release.version.empty() && state.latest_prerelease.version.empty());
+  }
   auto select = [](json releases, const std::string &installed, bool pre) {
     for (auto &item : releases) if (item.is_object() && item.contains("nightly_metadata"))
       item["body"] = "<!-- nightly-identity: " + item["nightly_metadata"].dump() + " -->\n";

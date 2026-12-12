@@ -1818,7 +1818,7 @@ namespace confighttp {
         file_tree["removed-system-apps"].erase(key);
       } else if (key == "desktop") {
         const bool prefer_zh = config::sunshine.locale.rfind("zh", 0) == 0;
-        restored = {{"name", prefer_zh ? "桌面" : "Desktop"}, {"image-path", "desktop-auto.png"}, {"virtual-display-layout", "automatic"}, {"allow-client-commands", false}, {"uuid", uuid_util::uuid_t::generate().string()}};
+        restored = {{"name", prefer_zh ? "桌面" : "Desktop"}, {"image-path", "desktop-auto.png"}, {"virtual-display-layout", "automatic"}, {"uuid", uuid_util::uuid_t::generate().string()}};
       } else {
         restored = {{"name", key == "input" ? "Remote Input" : "Remote Monitor"}, {"uuid", uuid},
                     {"image-path", std::string {"remote-session/"} + std::string {*remote_session::synthetic_artwork_filename(control)}}};
@@ -2264,12 +2264,10 @@ namespace confighttp {
     nlohmann::json out;
     out["status"] = true;
     out["current_version"] = PROJECT_VERSION;
-    out["checking"] = update::state.check_in_progress.load(std::memory_order_acquire);
-    // "unavailable" when GitHub won't show the repository's releases (it's private or gone), so a
-    // client doesn't take the empty result for being up to date.
-    out["last_check"] = update_check::name(update::state.last_check_result.load(std::memory_order_acquire));
     {
       std::lock_guard<std::mutex> lock(update::state.notification_mutex);
+      out["checking"] = update::state.check_in_progress.load(std::memory_order_acquire);
+      out["last_check"] = update_check::name(update::state.last_check_result);
       out["latest_release"] = serialize_release(update::state.latest_release);
       out["latest_prerelease"] = serialize_release(update::state.latest_prerelease);
     }

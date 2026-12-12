@@ -216,6 +216,8 @@ namespace config {
         elevated(std::move(elevated)) {
     }
 
+    bool operator==(const prep_cmd_t &) const = default;
+
     std::string do_cmd;
     std::string undo_cmd;
     bool elevated;

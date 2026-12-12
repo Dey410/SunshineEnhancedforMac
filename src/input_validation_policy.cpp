@@ -5,6 +5,7 @@
 #include "input_validation_policy.h"
 #include "controller_speaker_pcm.h"
 #include "steam_controller_protocol.h"
+#include "voidlink_input.h"
 
 extern "C" {
 #include <moonlight-common-c/src/Input.h>
@@ -56,6 +57,12 @@ namespace input::validation {
           return packet_size_bounds_t {sizeof(NV_MULTI_CONTROLLER_PACKET), sizeof(NV_MULTI_CONTROLLER_PACKET)};
         case SS_TOUCH_MAGIC:
           return packet_size_bounds_t {sizeof(SS_TOUCH_PACKET), sizeof(SS_TOUCH_PACKET)};
+        case voidlink::magnify:
+        case voidlink::rotate:
+          return packet_size_bounds_t {voidlink::gesture_size, voidlink::gesture_size};
+        case voidlink::pen:
+          static_assert(sizeof(SS_PEN_PACKET) + 4 == voidlink::pen_size);
+          return packet_size_bounds_t {voidlink::pen_size, voidlink::pen_size};
         case SS_PEN_MAGIC:
           return packet_size_bounds_t {sizeof(SS_PEN_PACKET), sizeof(SS_PEN_PACKET)};
         case controller_speaker_pcm::binding_magic:
@@ -108,6 +115,11 @@ namespace input::validation {
         .total_size = total_size,
         .expected_size = *bounds,
       };
+    }
+
+    if ((*magic == voidlink::pen && !voidlink::valid_pen(input_data)) ||
+        ((*magic == voidlink::magnify || *magic == voidlink::rotate) && !voidlink::valid_gesture(*magic, input_data))) {
+      return {.error = packet_validation_error_e::invalid_payload, .magic = *magic, .total_size = total_size};
     }
 
     return {

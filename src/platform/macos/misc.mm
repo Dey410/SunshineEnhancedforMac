@@ -309,11 +309,7 @@ namespace platf {
     }
   }  // namespace
 
-  bool wake_displays(const std::chrono::milliseconds timeout) {
-    if (!needs_wake()) {
-      return true;
-    }
-
+  bool request_display_wake() {
     // Declaring user activity finishes a dark wake and turns the displays on. The assertion
     // expires on its own after the display sleep delay.
     IOPMAssertionID activity = kIOPMNullAssertionID;
@@ -321,6 +317,15 @@ namespace platf {
       BOOST_LOG(warning) << "Couldn't wake the displays for capture"sv;
       return false;
     }
+    return true;
+  }
+
+  bool wake_displays(const std::chrono::milliseconds timeout) {
+    if (!needs_wake()) {
+      return true;
+    }
+
+    if (!request_display_wake()) return false;
 
     // A Mac without a screen of its own (a headless Mac mini, a closed MacBook) has none to wait for.
     uint32_t online = 0;

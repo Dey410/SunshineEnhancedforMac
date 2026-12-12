@@ -6,20 +6,17 @@
     {
       "name": "Desktop",
       "image-path": "desktop-auto.png",
-      "virtual-display-layout": "automatic",
-      "allow-client-commands": false
+      "virtual-display-layout": "automatic"
     },
     {
       "name": "Desktop · Extend",
       "image-path": "desktop-extend.png",
-      "virtual-display-layout": "extended",
-      "allow-client-commands": false
+      "virtual-display-layout": "extended"
     },
     {
       "name": "Desktop · Replace",
       "image-path": "desktop-replace.png",
-      "virtual-display-layout": "exclusive",
-      "allow-client-commands": false
+      "virtual-display-layout": "exclusive"
     }
   ]
 }

@@ -43,6 +43,7 @@
 #include "src/platform/macos/touchscreen_policy.h"
 #include "src/platform/macos/virtual_display.h"
 #include "src/utility.h"
+#include "src/voidlink_input.h"
 
 /**
  * @brief Delay for a double click, in milliseconds.
@@ -1289,6 +1290,7 @@ const KeyCodeMap kKeyCodesMap[] = {
       if (ticker.joinable()) {
         ticker.join();
       }
+      cancel_trackpad();
       pen_release();
       // Release a held button and stop scrolling.
       execute(gestures.cancel_all(std::chrono::steady_clock::now()));
@@ -1299,6 +1301,7 @@ const KeyCodeMap kKeyCodesMap[] = {
       macos_touchscreen::release(this);
     }
 
+    void trackpad_update(bool rotate, voidlink::phase_e phase, float delta);
     void pen_update(const touch_port_t &touch_port, const pen_input_t &pen);
     void touch_update(const touch_port_t &touch_port, const touch_input_t &touch);
 
@@ -1432,7 +1435,7 @@ const KeyCodeMap kKeyCodesMap[] = {
         CGEventSetDoubleValueField(event, kCGMouseEventPressure, pressure);
         CGEventSetDoubleValueField(event, kCGTabletEventTiltX, tilt_x);
         CGEventSetDoubleValueField(event, kCGTabletEventTiltY, tilt_y);
-        CGEventSetDoubleValueField(event, kCGTabletEventRotation, pen->rotation == LI_ROT_UNKNOWN ? 0.0 : pen->rotation);
+        CGEventSetDoubleValueField(event, kCGTabletEventRotation, voidlink::tablet_rotation(pen->rotation, pen->barrel_roll));
         CGEventSetIntegerValueField(event, kCGTabletEventDeviceID, pen_pointer);
       }
 
@@ -1545,17 +1548,38 @@ const KeyCodeMap kKeyCodesMap[] = {
     }
 
     // Posts a magnify or rotate gesture, which apps see as NSEventTypeMagnify or NSEventTypeRotate.
-    void post_gesture(const std::int64_t hid_type, const CGEventField value_field, const macos_touch_gesture::action_t &action) {
+    bool post_gesture(const std::int64_t hid_type, const CGEventField value_field, const macos_touch_gesture::action_t &action, bool at_cursor = false) {
       const auto event = CGEventCreate(nullptr);
-      if (!event) {
-        return;
-      }
-      CGEventSetLocation(event, CGPointMake(action.point.x, action.point.y));
+      if (!event) return false;
+      // VoidLink supplies increments at the current cursor, not a touchscreen centroid.
+      if (!at_cursor) CGEventSetLocation(event, CGPointMake(action.point.x, action.point.y));
       CGEventSetIntegerValueField(event, FIELD_EVENT_TYPE, EVENT_TYPE_GESTURE);
       CGEventSetIntegerValueField(event, FIELD_GESTURE_HID_TYPE, hid_type);
       CGEventSetIntegerValueField(event, FIELD_GESTURE_PHASE, phase_bits(action.phase));
       CGEventSetDoubleValueField(event, value_field, action.value);
       post_gesture_event(event);
+      return true;
+    }
+
+    auto trackpad_sender() {
+      return [this](bool rotate, voidlink::phase_e phase, float delta) {
+        using macos_touch_gesture::phase_e;
+        macos_touch_gesture::action_t action;
+        switch (phase) {
+          case voidlink::begin: action.phase = phase_e::began; break;
+          case voidlink::change: action.phase = phase_e::changed; break;
+          case voidlink::end: action.phase = phase_e::ended; break;
+          case voidlink::cancel: action.phase = phase_e::cancelled; break;
+          default: return false;
+        }
+        action.value = delta;
+        return rotate ? post_gesture(HID_ROTATION, FIELD_ROTATION_VALUE, action, true) :
+                        post_gesture(HID_ZOOM, FIELD_ZOOM_VALUE, action, true);
+      };
+    }
+
+    void cancel_trackpad() {
+      trackpad.cancel_all(trackpad_sender());
     }
 
     // Presses a Mission Control shortcut: the key with Control, and the Fn and keypad flags
@@ -1732,6 +1756,7 @@ const KeyCodeMap kKeyCodesMap[] = {
 
     /// Serializes posting and the recognizer between the input thread and the ticker.
     std::mutex events_mutex;
+    voidlink::trackpad_t trackpad;
     macos_touch_gesture::recognizer_t gestures {{}, touch_target};  ///< The emulated touch gestures.
     macos_touch_gesture::feedback_t shown_feedback;  ///< What the touch feedback last showed.
     double scroll_remainder_x {};  ///< Movement too small to scroll a whole pixel yet.
@@ -1742,6 +1767,21 @@ const KeyCodeMap kKeyCodesMap[] = {
     bool stopping {};  ///< The client is going away, so the ticker stops.
     std::thread ticker;  ///< Ticks the recognizer; started last, after everything it uses.
   };
+
+  bool can_post_trackpad_events() {
+    return CGPreflightPostEventAccess();
+  }
+
+  void macos_client_input_t::trackpad_update(bool rotate, voidlink::phase_e phase, float delta) {
+    std::lock_guard lock {events_mutex};
+    trackpad.update(rotate, phase, delta, trackpad_sender());
+  }
+
+  void trackpad_update(client_input_t *input, bool rotate, std::uint8_t phase, float delta) {
+    if (auto client = static_cast<macos_client_input_t *>(input)) {
+      client->trackpad_update(rotate, static_cast<voidlink::phase_e>(phase), delta);
+    }
+  }
 
   void macos_client_input_t::pen_update(const touch_port_t &touch_port, const pen_input_t &pen) {
     // Pen events share the pointer state that touch gestures post from the ticker too.
@@ -1902,6 +1942,10 @@ const KeyCodeMap kKeyCodesMap[] = {
   }
 
   void macos_client_input_t::touch_update(const touch_port_t &touch_port, const touch_input_t &touch) {
+    if (touch.eventType == LI_TOUCH_EVENT_CANCEL_ALL) {
+      std::lock_guard lock {events_mutex};
+      cancel_trackpad();
+    }
     if (touchscreen_update(touch_port, touch)) {
       return;
     }

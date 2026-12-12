@@ -28,6 +28,7 @@ namespace input::validation {
     declared_size_mismatch,
     unknown_magic,
     invalid_size,
+    invalid_payload,
   };
 
   struct packet_validation_result_t {

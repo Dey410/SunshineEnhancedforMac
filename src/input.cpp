@@ -32,6 +32,7 @@ extern "C" {
 #include "platform/common.h"
 #include "thread_pool.h"
 #include "utility.h"
+#include "voidlink_input.h"
 
 using namespace std::literals;
 
@@ -282,6 +283,7 @@ namespace input {
     std::atomic_uint32_t allocated_gamepads {0};
     controller_speaker_pcm::owner_bindings speaker_bindings;
     std::unique_ptr<platf::client_input_t> client_context;
+    std::bitset<3> logged_voidlink;  // Per session, accessed only by the input worker.
 
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;
     platf::feedback_queue_t feedback_queue;
@@ -376,6 +378,12 @@ namespace input {
       return std::nullopt;
     }
 
+#ifdef __APPLE__
+    if (voidlink::extension(*magic)) {
+      if (!validation::validate_packet(input_data)) return std::nullopt;
+      return validated_input_packet_t {*magic, total_size};
+    }
+#endif
     const auto bounds = packet_size_bounds(*magic);
     if (!bounds) {
       BOOST_LOG(warning) << "Ignoring unknown input packet magic 0x" << util::hex(*magic).to_string_view();
@@ -1458,8 +1466,9 @@ namespace input {
    * @brief Called to pass a pen message to the platform backend.
    * @param input The input context pointer.
    * @param packet The pen packet.
+   * @param barrel_roll Independent VoidLink barrel angle, or LI_ROT_UNKNOWN.
    */
-  void passthrough(std::shared_ptr<input_t> &input, PSS_PEN_PACKET packet) {
+  void passthrough(std::shared_ptr<input_t> &input, PSS_PEN_PACKET packet, std::uint16_t barrel_roll = LI_ROT_UNKNOWN) {
     if (!config::input.mouse) {
       return;
     }
@@ -1514,6 +1523,7 @@ namespace input {
       from_clamped_netfloat(packet->pressureOrDistance, 0.0f, 1.0f),
       contact_area.first,
       contact_area.second,
+      barrel_roll,
     };
 
     platf::pen_update(input->client_context.get(), *abs_port, pen);
@@ -2152,6 +2162,27 @@ namespace input {
         case SS_TOUCH_MAGIC:
           passthrough(input, (PSS_TOUCH_PACKET) payload);
           break;
+#ifdef __APPLE__
+        case voidlink::pen:
+        case voidlink::magnify:
+        case voidlink::rotate: {
+          const auto magic = util::endian::little(payload->magic);
+          const auto index = magic == voidlink::pen ? 0 : magic == voidlink::magnify ? 1 : 2;
+          if (!input->logged_voidlink.test(index)) {
+            input->logged_voidlink.set(index);
+            constexpr const char *names[] = {"penBarrelRoll (0x5500000B)", "macMagnify (0x5500000C)", "macRotate (0x5500000E)"};
+            BOOST_LOG(info) << "VoidLink: first valid "sv << names[index] << " packet this session"sv;
+          }
+          if (magic == voidlink::pen) {
+            if (config::input.native_pen_touch) {
+              passthrough(input, (PSS_PEN_PACKET) payload, voidlink::angle(entry.data, 36));
+            }
+          } else if (config::input.mouse || entry.data[8] == voidlink::end || entry.data[8] == voidlink::cancel) {
+            platf::trackpad_update(input->client_context.get(), magic == voidlink::rotate, entry.data[8], voidlink::number(entry.data, 9));
+          }
+          break;
+        }
+#endif
         case SS_PEN_MAGIC:
           passthrough(input, (PSS_PEN_PACKET) payload);
           break;
@@ -2282,6 +2313,8 @@ namespace input {
         case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
         case SCROLL_MAGIC_GEN5:
         case SS_HSCROLL_MAGIC:
+        case voidlink::magnify:
+        case voidlink::rotate:
           if (!(permission & crypto::PERM::input_mouse)) {
             return;
           } else {
@@ -2302,6 +2335,7 @@ namespace input {
             break;
           }
         case SS_PEN_MAGIC:
+        case voidlink::pen:
           if (!(permission & crypto::PERM::input_pen)) {
             return;
           } else {
