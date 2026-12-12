@@ -590,6 +590,7 @@ set_tests_properties(test_component_macos_virtual_microphone PROPERTIES RESOURCE
 sunshine_register_component(NAME test_component_macos_native_host TEST_SOURCE unit/platform/macos/test_native_host.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/macos/native_host.cpp"
     LINK_LIBRARIES OpenSSL::Crypto nlohmann_json::nlohmann_json)
+set_tests_properties(test_component_macos_native_host PROPERTIES TIMEOUT 60)
 set_source_files_properties(
     "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_vt_encoder.mm"
     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/macos/vt_encoder.mm"
