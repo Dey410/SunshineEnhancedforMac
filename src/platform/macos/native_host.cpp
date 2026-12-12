@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -42,8 +43,10 @@ namespace platf::native_host {
      * @brief The state of the connection to the app, shared by the API, the watcher and the event publishers.
      */
     struct state_t {
-      std::mutex mutex;  ///< Guards fd, watcher and writes to the socket.
+      std::mutex mutex;  ///< Guards fd, the wake pipe, watcher and writes to the socket.
       int fd = -1;  ///< The app's socket, or -1.
+      int wake_read = -1;  ///< The wake pipe's end the watcher waits on, or -1.
+      int wake_write = -1;  ///< The wake pipe's end stop() writes to, or -1.
       std::string token;  ///< The app's token; set before active turns true and never changed while active.
       std::atomic_bool active {false};  ///< Whether start() succeeded and stop() has not run.
       std::atomic_bool stopping {false};  ///< Whether stop() asked the watcher to end.
@@ -182,13 +185,31 @@ namespace platf::native_host {
       s.answered.notify_all();
     }
 
-    void watch(const int fd, const std::function<void()> on_app_gone) {
+    /**
+     * @brief Read the app's lines until it closes its end or stop() writes to the wake pipe.
+     * @details Never blocks in a read: macOS can lose the wakeup when another thread calls shutdown()
+     *          just as a read starts to block, which left stop() waiting for this thread forever.
+     * @param fd The app's socket.
+     * @param wake_fd The wake pipe's read end.
+     * @param on_app_gone Called at the end, unless stop() asked for it.
+     */
+    void watch(const int fd, const int wake_fd, const std::function<void()> on_app_gone) {
       std::string line;
       bool discarding = false;  // The current line grew too long; drop it up to its newline.
       char buffer[4096];
       while (true) {
-        const auto got = read(fd, buffer, sizeof(buffer));
-        if (got < 0 && errno == EINTR) {
+        pollfd waiting[] {{fd, POLLIN, 0}, {wake_fd, POLLIN, 0}};
+        if (poll(waiting, std::size(waiting), -1) < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          break;
+        }
+        if (waiting[1].revents != 0) {
+          break;
+        }
+        const auto got = recv(fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+        if (got < 0 && (errno == EINTR || errno == EAGAIN)) {
           continue;
         }
         if (got <= 0) {
@@ -329,13 +350,19 @@ namespace platf::native_host {
 
     const auto line = read_line(fd, token_timeout_ms);
     const auto token = line ? parse_token_line(*line) : std::nullopt;
-    if (!token) {
+    int wake[2];
+    if (!token || pipe(wake) != 0) {
       close(fd);
       return false;
+    }
+    for (const int end : wake) {
+      fcntl(end, F_SETFD, FD_CLOEXEC);
     }
 
     std::lock_guard lock {s.mutex};
     s.fd = fd;
+    s.wake_read = wake[0];
+    s.wake_write = wake[1];
     s.token = *token;
     s.stopping.store(false, std::memory_order_release);
     {
@@ -343,7 +370,7 @@ namespace platf::native_host {
       s.reading = true;
     }
     s.active.store(true, std::memory_order_release);
-    s.watcher = std::thread(watch, fd, std::move(on_app_gone));
+    s.watcher = std::thread(watch, fd, s.wake_read, std::move(on_app_gone));
     return true;
   }
 
@@ -402,7 +429,7 @@ namespace platf::native_host {
       }
       s.stopping.store(true, std::memory_order_release);
       s.active.store(false, std::memory_order_release);
-      shutdown(s.fd, SHUT_RDWR);  // wakes the watcher's read
+      write(s.wake_write, "", 1);  // wakes the watcher's poll
       watcher = std::move(s.watcher);
     }
     if (watcher.joinable()) {
@@ -413,8 +440,10 @@ namespace platf::native_host {
       }
     }
     std::lock_guard lock {s.mutex};
-    close(s.fd);
-    s.fd = -1;
+    for (int *const end : {&s.fd, &s.wake_read, &s.wake_write}) {
+      close(*end);
+      *end = -1;
+    }
     s.token.clear();
   }
 }  // namespace platf::native_host

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <future>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,20 @@ SM49BAMCA0gAMEUCIHEtt9kaH2vOoukCtQPjk8CtwQFJ9ftMPm8QiIMQY0jtAiEA
   bool readable_now(const int fd) {
     pollfd waiting {fd, POLLIN, 0};
     return poll(&waiting, 1, 0) > 0;
+  }
+
+  /**
+   * @brief The descriptors this process has open.
+   * @return Their numbers.
+   */
+  std::set<int> open_descriptors() {
+    std::set<int> open;
+    for (int fd = 0; fd < getdtablesize(); ++fd) {
+      if (fcntl(fd, F_GETFD) != -1) {
+        open.insert(fd);
+      }
+    }
+    return open;
   }
 
   /**
@@ -319,6 +334,19 @@ TEST_F(NativeHostConnection, SocketIsNotInheritedByLaunchedProcesses) {
   EXPECT_NE(fcntl(host_fd, F_GETFD) & FD_CLOEXEC, 0);
 }
 
+TEST_F(NativeHostConnection, ItsOwnDescriptorsAreNotInheritedAndEndWithIt) {
+  auto before = open_descriptors();
+  ASSERT_TRUE(start_with_token());
+  for (const int fd : open_descriptors()) {
+    if (!before.contains(fd)) {
+      EXPECT_NE(fcntl(fd, F_GETFD) & FD_CLOEXEC, 0) << "descriptor " << fd;
+    }
+  }
+  stop();
+  before.erase(host_fd);
+  EXPECT_EQ(open_descriptors(), before);
+}
+
 TEST_F(NativeHostConnection, AcceptsTheTokenOnlyOverLoopback) {
   ASSERT_TRUE(start_with_token());
   EXPECT_TRUE(accepts("127.0.0.1", "Bearer " + test_token));
@@ -429,6 +457,33 @@ TEST_F(NativeHostConnection, StopEndsServingWithoutReportingTheAppGone) {
   EXPECT_FALSE(accepts("127.0.0.1", "Bearer " + test_token));
   EXPECT_FALSE(reported);
   EXPECT_EQ(read_line_from(app_fd), "");  // Sunshine Enhanced's end is closed
+}
+
+TEST_F(NativeHostConnection, StopRightAfterStartNeverHangs) {
+  // Vary the delay so some stops land just as the watcher starts to wait. A lost wakeup hangs here.
+  for (int round = 0; round < 3000; ++round) {
+    ASSERT_TRUE(start_with_token());
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(round % 60);
+    while (std::chrono::steady_clock::now() < until) {
+    }
+    stop();
+    close(app_fd);
+    SetUp();
+  }
+}
+
+TEST_F(NativeHostConnection, StopFromTheAppGoneCallbackWorks) {
+  std::promise<void> stopped;
+  auto done = stopped.get_future();
+  ASSERT_TRUE(start_with_token([&stopped] {
+    stop();
+    stopped.set_value_at_thread_exit();  // the watcher is detached: wait for it to be through
+  }));
+  close(app_fd);
+  app_fd = -1;
+  ASSERT_EQ(done.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  EXPECT_FALSE(active());
+  EXPECT_EQ(fcntl(host_fd, F_GETFD), -1);
 }
 
 TEST_F(NativeHostConnection, NothingIsSentWhileNotServing) {
