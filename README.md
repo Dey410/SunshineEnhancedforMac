@@ -1,16 +1,20 @@
 <div align="center">
 
-<img src="docs/images/readme/app-icon.png" alt="Sunshine Enhanced for Mac 图标" width="112" />
+<img src="docs/images/readme/app-icon.png" alt="Sunshine Enhanced for Mac 图标" width="118" />
 
 # Sunshine Enhanced for Mac
 
-**macOS 原生的游戏与桌面串流主机，为 iPad 专门做了优化**
+**把你的 Mac 变成零妥协的原生低延迟游戏与桌面串流主机**
 
-[![macOS](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)](#系统要求与权限)
-[![Swift](https://img.shields.io/badge/SwiftUI-简体中文%20%2F%20English-0A84FF?logo=swift&logoColor=white)](#原生控制台)
+触控与 Apple Pencil 增强 · 智能虚拟显示器 · 动态显隐虚拟音频 · USB 有线直连 iPad · 原生 SwiftUI 控制台
+
+[![macOS](https://img.shields.io/badge/macOS-15%2B%20%28Apple%20Silicon%20%2F%20Intel%29-000000?logo=apple&logoColor=white)](#系统要求与权限)
+[![Touch](https://img.shields.io/badge/Touch-智能手势%20%2F%20Apple%20Pencil%20%2F%20原生HID-FF9F0A)](#触控与-apple-pencil)
+[![UI](https://img.shields.io/badge/UI-SwiftUI%20%28简体中文%20%2F%20EN%29-0A84FF?logo=swift&logoColor=white)](#原生控制台)
+[![Codec](https://img.shields.io/badge/VideoToolbox-H.264%20%2F%20HEVC%20HDR%20%2F%20AV1-30D158)](#低延迟编码)
 [![License](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 
-[功能](#功能) · [控制台](#原生控制台) · [系统要求](#系统要求与权限) · [安装](#安装) · [从源码构建](#从源码构建) · [文档](#相关文档) · [致谢](#致谢)
+[🚀 核心功能](#功能) · [🖥️ 原生控制台](#原生控制台) · [📋 系统要求](#系统要求与权限) · [📦 安装](#安装) · [🛠️ 从源码构建](#从源码构建) · [🧩 系统架构](#系统架构) · [📚 文档](#相关文档) · [🙏 致谢](#致谢)
 
 <br />
 
