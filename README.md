@@ -275,7 +275,7 @@ DMG 生成在 `build/cpack_artifacts/`。不同签名方式在其他 Mac 上的�
 | 自签名或临时签名 | 提示无法验证开发者，需要在「系统设置 → 隐私与安全性」点击「仍要打开」 |
 | Developer ID 签名并公证 | 没有安全警告 |
 
-正式分发时，设置 `APPLE_CODESIGN_IDENTITY="Developer ID Application: ..."`，并在钥匙串里保存 `notarytool-password`，然后直接运行 `scripts/macos_build.sh`。
+正式发布请推送版本 tag，交给 CI 打包，见下面的「8. 发布新版本」。本地也能用 Developer ID 签名并公证：设置 `APPLE_CODESIGN_IDENTITY="Developer ID Application: ..."`，在钥匙串里保存 `notarytool-password`，然后运行 `scripts/macos_build.sh`。
 
 > 本地打包会带上 Homebrew 的动态库，因此只能在不低于本机系统版本的 macOS 上运行。要支持 macOS 15 及以上，请用 GitHub Actions 的 `ci-macos` 工作流打包。
 
@@ -288,6 +288,36 @@ ctest --test-dir cmake-build-dev.noindex --output-on-failure
 # SwiftUI 应用与 HostKit 测试
 swift test --package-path macos/SunshineEnhanced
 ```
+
+### 8. 发布新版本
+
+推送 `v` 开头的版本 tag 后，CI 会用 `release` 环境里的证书签名，打包支持 macOS 15 及以上的 DMG。配好公证信息时还会提交公证并装订。最后建一个附带 `SunshineEnhanced-macOS-arm64.dmg` 的草稿 Release，写好说明后手动发布。应用的更新检查只认已发布的 Release 和这个文件名。
+
+```bash
+git tag -a v1.1.0 -m "Sunshine Enhanced for Mac v1.1.0"
+git push origin v1.1.0
+```
+
+**第一次发布前，设置签名证书（只做一次）：**
+
+1. 打开「钥匙串访问 → 证书助理 → 创建证书」：名称填 `Sunshine Enhanced`，身份类型选「自签名根证书」，证书类型选「代码签名」，勾选「让我覆盖默认值」并把有效期改长（例如 3650 天）。
+2. 在「我的证书」里把它导出为 `.p12` 文件，设置一个导出密码。
+3. 创建只有版本 tag 能用的 `release` 环境，存入三个 Secret。第二条 `gh secret set` 会提示你粘贴导出密码：
+
+```bash
+gh api -X PUT repos/Dey410/SunshineEnhancedforMac/environments/release \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/Dey410/SunshineEnhancedforMac/environments/release/deployment-branch-policies \
+  -f name='v*' -f type=tag
+base64 -i SunshineEnhanced.p12 | gh secret set APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 --env release
+gh secret set APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD --env release
+gh secret set APPLE_CODESIGN_IDENTITY --env release --body "Sunshine Enhanced"
+```
+
+存好后删除 `.p12` 文件。之后不要再换证书：macOS 按签名记住用户授予的权限，换了证书，所有用户都得重新授权一次。本地打包也用这个证书，自己 Mac 上的权限就能在本地版和发布版之间通用。
+
+**以后换成 Developer ID：** 加入 Apple Developer Program 后，把这三个 Secret 换成 Developer ID Application 证书（`APPLE_CODESIGN_IDENTITY` 填 `Developer ID Application: 名字 (TEAMID)`），再在 `release` 环境里加上 `APPLE_ID`、`APPLE_TEAM_ID` 和 `APPLE_NOTARYTOOL_PASSWORD`。CI 会自动启用 hardened runtime、提交公证并装订。换证书的那一版，用户需要重新授权一次。
 
 ### 系统架构
 
