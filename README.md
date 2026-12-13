@@ -317,11 +317,23 @@ sudo scripts/macos_install_virtual_speaker.sh --uninstall
 ### 6. 打包 DMG
 
 ```bash
-# 本地未签名 DMG
+# 用本地自签名证书签名（推荐自用）：更新版本后，已授予的权限仍然有效
+APPLE_CODESIGN_IDENTITY="Sunshine Enhanced Local Dev" scripts/macos_build.sh --skip-notarize
+
+# 没有证书时使用临时签名：每次更新后都要重新授予权限
 scripts/macos_build.sh --skip-codesign
 ```
 
-如需正式分发签名与 Apple 公证，配置 `APPLE_CODESIGN_IDENTITY="Developer ID Application: ..."` 与钥匙串 `notarytool-password` 后直接运行 `scripts/macos_build.sh`。
+生成的 DMG 位于 `build/cpack_artifacts/`。不同签名方式在其他 Mac 上的表现：
+
+| 签名方式 | 下载后首次打开 |
+| :--- | :--- |
+| 自签名或临时签名 | macOS 会提示无法验证开发者，需前往「系统设置 → 隐私与安全性」点击「仍要打开」 |
+| Developer ID 签名并公证 | 没有安全警告 |
+
+正式分发时，配置 `APPLE_CODESIGN_IDENTITY="Developer ID Application: ..."` 与钥匙串 `notarytool-password` 后直接运行 `scripts/macos_build.sh`。
+
+> 本地打包会带上 Homebrew 的动态库，因此只能在不低于本机系统版本的 macOS 上运行。需要支持 macOS 15 及以上时，请使用 GitHub Actions 的 `ci-macos` 工作流打包。
 
 ### 7. 运行测试套件
 

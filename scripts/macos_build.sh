@@ -41,12 +41,15 @@ function _usage() {
   cat <<EOF
 This script builds a macOS .app bundle packaged inside a .dmg.
 
-If the environment variable APPLE_CODESIGN_IDENTITY is set, the app will be signed.
-This must be a "Developer ID" identity.
+The app is signed with the identity in the environment variable APPLE_CODESIGN_IDENTITY:
+- A "Developer ID" identity, for a .dmg that opens on other Macs without warnings. It must be
+  notarized too. Create a keychain profile named "notarytool-password" based on the instructions at
+  https://developer.apple.com/documentation/security/customizing-the-notarization-workflow?language=objc
+- A self-signed one, with --skip-notarize. Privacy permissions carry over to builds signed with the
+  same one, but other Macs ask to confirm the app in System Settings > Privacy & Security.
 
-For others to be able to open the .dmg, it must be notarized. Create a keychain profile named
-"notarytool-password" based on the instructions at
-https://developer.apple.com/documentation/security/customizing-the-notarization-workflow?language=objc
+The app needs at least the macOS version that the Homebrew libraries on this Mac were built for.
+CI builds .dmg files for older versions.
 
 Usage:
   $0 [options]
@@ -61,7 +64,8 @@ Options:
   --step=STEP              Which step(s) to run: deps, cmake, build, dmg, or all (default: all)
   --debug                  Build in debug mode.
   --build-docs             Build docs.
-  --skip-codesign          Don't sign/notarize the bundle.
+  --skip-codesign          Sign ad hoc instead of with an identity, and don't notarize. Every build
+                           needs its privacy permissions again.
   --skip-notarize          Don't notarize the dmg.
 
 Steps:
@@ -110,6 +114,8 @@ function run_step_cmake() {
       echo "Please set the APPLE_CODESIGN_IDENTITY environment variable or use --skip-codesign"
       exit 1
     fi
+  else
+    cmake_args+=("-DAPPLE_CODESIGN_IDENTITY=-")
   fi
 
   # Publisher metadata
@@ -139,13 +145,6 @@ function run_step_build() {
 
 function run_step_dmg() {
   echo "Running step: Creating DMG package"
-
-  # This variable is needed by cmake/packaging/macos.cmake
-  SHOULD_SIGN=false
-  if [[ -n "${sign_app}" ]]; then
-    SHOULD_SIGN=true
-  fi
-  export SHOULD_SIGN
 
   cpack -G DragNDrop --config "${build_dir}/CPackConfig.cmake" --verbose
 

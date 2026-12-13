@@ -3,6 +3,13 @@
 # .app build
 set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer ID Application: Name (TEAMID)'")
 
+    # Always sign the packaged app: Apple silicon kills code without a signature, and bundling the
+    # libraries breaks the ones the linker made.
+    set(_package_sign_identity "${APPLE_CODESIGN_IDENTITY}")
+    if(NOT _package_sign_identity)
+        set(_package_sign_identity "-")
+    endif()
+
     # Hardened runtime and timestamps only matter for notarization, which needs a Developer ID.
     # Ad-hoc ("-") and self-signed identities carry no Team ID, so hardened runtime's library
     # validation would refuse to load the bundled dylibs.
@@ -57,6 +64,10 @@ set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer 
             DESTINATION "${MAC_BUNDLE_RESOURCES}"
             COMPONENT Runtime)
 
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE"
+            DESTINATION "${MAC_BUNDLE_RESOURCES}"
+            COMPONENT Runtime)
+
     install(FILES "${APPLE_LAUNCH_AGENT_FILE}"
             DESTINATION "${MAC_BUNDLE_CONTENTS}/Library/LaunchAgents"
             COMPONENT Runtime)
@@ -105,99 +116,106 @@ set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer 
             message(FATAL_ERROR \"codesign failed to remove existing signatures\")
         endif()
 
-        # SHOULD_SIGN is set only when publish_release is true or when manually building
-        if(\"\$ENV{SHOULD_SIGN}\" STREQUAL \"true\")
-          # Sign anything inside Contents/Frameworks
-          set(_fw_dir \"\${_app}/Contents/Frameworks\")
-          if(EXISTS \"\${_fw_dir}\")
-              file(GLOB_RECURSE _sign_items
-                  \"\${_fw_dir}/*.framework\"
-                  \"\${_fw_dir}/*.dylib\"
-              )
+        # Debug symbols hold the source paths, and with them the builder's user name.
+        execute_process(COMMAND /usr/bin/strip -S
+            \"\${_app}/Contents/MacOS/${NATIVE_APP_EXECUTABLE_NAME}\"
+            \"\${_app}/Contents/MacOS/${MACOS_BUNDLE_NAME}\"
+            RESULT_VARIABLE rc_strip
+        )
+        if(NOT rc_strip EQUAL 0)
+            message(FATAL_ERROR \"strip failed\")
+        endif()
 
-              foreach(item IN LISTS _sign_items)
-                  execute_process(COMMAND /usr/bin/codesign --verbose=2
-                      --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${item}\"
-                      --force ${_codesign_extra_args}
-                      RESULT_VARIABLE rc2
-                  )
-                  if(NOT rc2 EQUAL 0)
-                      message(FATAL_ERROR \"codesign failed while signing library: \${item}\")
-                  endif()
-              endforeach()
-          endif()
+        # Sign anything inside Contents/Frameworks
+        set(_fw_dir \"\${_app}/Contents/Frameworks\")
+        if(EXISTS \"\${_fw_dir}\")
+            file(GLOB_RECURSE _sign_items
+                \"\${_fw_dir}/*.framework\"
+                \"\${_fw_dir}/*.dylib\"
+            )
 
-          # Sign the touch helper before the app that contains it, with its fixed identifier.
-          set(_helper \"\${_app}/Contents/Helpers/${TOUCH_HELPER_BUNDLE_NAME}.app\")
-          if(EXISTS \"\${_helper}\")
-              execute_process(COMMAND /usr/bin/codesign --verbose=2
-                  --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_helper}\"
-                  --identifier \"${TOUCH_HELPER_IDENTIFIER}\"
-                  --force ${_codesign_extra_args}
-                  RESULT_VARIABLE rc_helper
-              )
-              if(NOT rc_helper EQUAL 0)
-                  message(FATAL_ERROR \"codesign failed while signing the touch helper\")
-              endif()
-          endif()
+            foreach(item IN LISTS _sign_items)
+                execute_process(COMMAND /usr/bin/codesign --verbose=2
+                    --sign \"${_package_sign_identity}\" \"\${item}\"
+                    --force ${_codesign_extra_args}
+                    RESULT_VARIABLE rc2
+                )
+                if(NOT rc2 EQUAL 0)
+                    message(FATAL_ERROR \"codesign failed while signing library: \${item}\")
+                endif()
+            endforeach()
+        endif()
 
-          # Sign the virtual speaker driver before the app that contains it.
-          set(_speaker \"\${_app}/Contents/Library/Audio/Plug-Ins/HAL/${VIRTUAL_SPEAKER_BUNDLE_NAME}.driver\")
-          if(EXISTS \"\${_speaker}\")
-              execute_process(COMMAND /usr/bin/codesign --verbose=2
-                  --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_speaker}\"
-                  --identifier \"${VIRTUAL_SPEAKER_IDENTIFIER}\"
-                  --force ${_codesign_extra_args}
-                  RESULT_VARIABLE rc_speaker
-              )
-              if(NOT rc_speaker EQUAL 0)
-                  message(FATAL_ERROR \"codesign failed while signing the virtual speaker driver\")
-              endif()
-          endif()
+        # Sign the touch helper before the app that contains it, with its fixed identifier.
+        set(_helper \"\${_app}/Contents/Helpers/${TOUCH_HELPER_BUNDLE_NAME}.app\")
+        if(EXISTS \"\${_helper}\")
+            execute_process(COMMAND /usr/bin/codesign --verbose=2
+                --sign \"${_package_sign_identity}\" \"\${_helper}\"
+                --identifier \"${TOUCH_HELPER_IDENTIFIER}\"
+                --force ${_codesign_extra_args}
+                RESULT_VARIABLE rc_helper
+            )
+            if(NOT rc_helper EQUAL 0)
+                message(FATAL_ERROR \"codesign failed while signing the touch helper\")
+            endif()
+        endif()
 
-          # Sign the virtual microphone driver before the app that contains it.
-          set(_microphone \"\${_app}/Contents/Library/Audio/Plug-Ins/HAL/${VIRTUAL_MICROPHONE_BUNDLE_NAME}.driver\")
-          if(EXISTS \"\${_microphone}\")
-              execute_process(COMMAND /usr/bin/codesign --verbose=2
-                  --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_microphone}\"
-                  --identifier \"${VIRTUAL_MICROPHONE_IDENTIFIER}\"
-                  --force ${_codesign_extra_args}
-                  RESULT_VARIABLE rc_microphone
-              )
-              if(NOT rc_microphone EQUAL 0)
-                  message(FATAL_ERROR \"codesign failed while signing the virtual microphone driver\")
-              endif()
-          endif()
+        # Sign the virtual speaker driver before the app that contains it.
+        set(_speaker \"\${_app}/Contents/Library/Audio/Plug-Ins/HAL/${VIRTUAL_SPEAKER_BUNDLE_NAME}.driver\")
+        if(EXISTS \"\${_speaker}\")
+            execute_process(COMMAND /usr/bin/codesign --verbose=2
+                --sign \"${_package_sign_identity}\" \"\${_speaker}\"
+                --identifier \"${VIRTUAL_SPEAKER_IDENTIFIER}\"
+                --force ${_codesign_extra_args}
+                RESULT_VARIABLE rc_speaker
+            )
+            if(NOT rc_speaker EQUAL 0)
+                message(FATAL_ERROR \"codesign failed while signing the virtual speaker driver\")
+            endif()
+        endif()
 
-          # Sign the service before the app that starts it, with the app's identifier, so that the
-          # privacy permissions granted to the app also cover it.
-          execute_process(COMMAND /usr/bin/codesign --verbose=2
-              --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_app}/Contents/MacOS/${MACOS_BUNDLE_NAME}\"
-              --identifier \"${PROJECT_FQDN}\"
-              --force ${_codesign_extra_args} ${_codesign_app_args}
-              RESULT_VARIABLE rc_service
-          )
-          if(NOT rc_service EQUAL 0)
-              message(FATAL_ERROR \"codesign failed while signing the service\")
-          endif()
+        # Sign the virtual microphone driver before the app that contains it.
+        set(_microphone \"\${_app}/Contents/Library/Audio/Plug-Ins/HAL/${VIRTUAL_MICROPHONE_BUNDLE_NAME}.driver\")
+        if(EXISTS \"\${_microphone}\")
+            execute_process(COMMAND /usr/bin/codesign --verbose=2
+                --sign \"${_package_sign_identity}\" \"\${_microphone}\"
+                --identifier \"${VIRTUAL_MICROPHONE_IDENTIFIER}\"
+                --force ${_codesign_extra_args}
+                RESULT_VARIABLE rc_microphone
+            )
+            if(NOT rc_microphone EQUAL 0)
+                message(FATAL_ERROR \"codesign failed while signing the virtual microphone driver\")
+            endif()
+        endif()
 
-          # Sign the app last
-          execute_process(COMMAND /usr/bin/codesign --verbose=2
-              --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_app}\"
-              --force ${_codesign_extra_args} ${_codesign_app_args}
-              RESULT_VARIABLE rc3
-          )
-          if(NOT rc3 EQUAL 0)
-              message(FATAL_ERROR \"codesign failed while signing .app\")
-          endif()
+        # Sign the service before the app that starts it, with the app's identifier, so that the
+        # privacy permissions granted to the app also cover it.
+        execute_process(COMMAND /usr/bin/codesign --verbose=2
+            --sign \"${_package_sign_identity}\" \"\${_app}/Contents/MacOS/${MACOS_BUNDLE_NAME}\"
+            --identifier \"${PROJECT_FQDN}\"
+            --force ${_codesign_extra_args} ${_codesign_app_args}
+            RESULT_VARIABLE rc_service
+        )
+        if(NOT rc_service EQUAL 0)
+            message(FATAL_ERROR \"codesign failed while signing the service\")
+        endif()
 
-          # Verify
-          execute_process(COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2 \"\${_app}\"
-              RESULT_VARIABLE rc4
-          )
-          if(NOT rc4 EQUAL 0)
-              message(FATAL_ERROR \"codesign --verify failed\")
-          endif()
+        # Sign the app last
+        execute_process(COMMAND /usr/bin/codesign --verbose=2
+            --sign \"${_package_sign_identity}\" \"\${_app}\"
+            --force ${_codesign_extra_args} ${_codesign_app_args}
+            RESULT_VARIABLE rc3
+        )
+        if(NOT rc3 EQUAL 0)
+            message(FATAL_ERROR \"codesign failed while signing .app\")
+        endif()
+
+        # Verify
+        execute_process(COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2 \"\${_app}\"
+            RESULT_VARIABLE rc4
+        )
+        if(NOT rc4 EQUAL 0)
+            message(FATAL_ERROR \"codesign --verify failed\")
         endif()
     " COMPONENT Runtime)
 
@@ -208,5 +226,6 @@ set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer 
     set(CPACK_PACKAGE_ICON "${CPACK_BUNDLE_ICON}")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/")
     set(CPACK_DMG_VOLUME_NAME "${MACOS_BUNDLE_NAME}")
-    set(CPACK_DMG_BACKGROUND_IMAGE "${PROJECT_SOURCE_DIR}/src_assets/macos/build/sunshine-background-72dpi.jpg")
+    # The app carries the license; don't make people agree to it before the disk image opens.
+    set(CPACK_DMG_SLA_USE_RESOURCE_FILE_LICENSE OFF)
     set(CPACK_DMG_DS_STORE_SETUP_SCRIPT "${PROJECT_SOURCE_DIR}/src_assets/macos/build/dmg-finder-layout.applescript")

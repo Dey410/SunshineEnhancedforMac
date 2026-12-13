@@ -173,10 +173,7 @@ jobs:
 
       - name: Package DMG
         env:
-          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
           MATRIX_NAME: ${{ matrix.name }}
-          # Always sign: with the Developer ID identity when releasing, otherwise ad hoc.
-          SHOULD_SIGN: 'true'
         run: |
           # build DMG and sign everything (see cmake/packaging/macos.cmake)
           # cpack can rarely fail with "hdiutil: create failed - Resource busy"
@@ -223,8 +220,7 @@ jobs:
             hdiutil detach "${mnt}" -quiet 2>/dev/null || true
           }
           trap cleanup EXIT
-          # The DMG shows a license agreement; answer it without a pager.
-          (yes || true) | PAGER=cat hdiutil attach -nobrowse -readonly -mountpoint "${mnt}" "${dmg}" > /dev/null
+          hdiutil attach -nobrowse -readonly -mountpoint "${mnt}" "${dmg}" > /dev/null
           app="${mnt}/Sunshine Enhanced for Mac.app"
           codesign --verify --deep --strict --verbose=2 "${app}"
 
