@@ -8,7 +8,7 @@
 
 触控与 Apple Pencil 增强 · 智能虚拟显示器 · 动态显隐虚拟音频 · USB 有线直连 iPad · 原生 SwiftUI 控制台
 
-[![macOS](https://img.shields.io/badge/macOS-15%2B%20%28Apple%20Silicon%20%2F%20Intel%29-000000?logo=apple&logoColor=white)](#系统要求与权限)
+[![macOS](https://img.shields.io/badge/macOS-15%2B%20%28Apple%20Silicon%29-000000?logo=apple&logoColor=white)](#系统要求与权限)
 [![Touch](https://img.shields.io/badge/Touch-智能手势%20%2F%20Apple%20Pencil%20%2F%20原生HID-FF9F0A)](#触控与-apple-pencil)
 [![UI](https://img.shields.io/badge/UI-SwiftUI%20%28简体中文%20%2F%20EN%29-0A84FF?logo=swift&logoColor=white)](#原生控制台)
 [![Codec](https://img.shields.io/badge/VideoToolbox-H.264%20%2F%20HEVC%20HDR%20%2F%20AV1-30D158)](#低延迟编码)
@@ -181,7 +181,7 @@ VoidLink 可以通过 macOS 的 `usbmuxd` 走数据线串流，不受 Wi-Fi 干�
 
 | 项目 | 说明 |
 | :--- | :--- |
-| 系统 | macOS 15 (Sequoia) 及以上，Apple 芯片和 Intel 都支持 |
+| 系统 | macOS 15 (Sequoia) 及以上，仅支持 Apple 芯片 |
 | 屏幕录制 | 必需，用于采集画面 |
 | 辅助功能 | 必需，用于模拟鼠标、键盘和触控输入 |
 | 本地网络 | 必需，用于 Bonjour 发现和局域网连接 |

@@ -30,17 +30,6 @@ body:
       required: true
 
   - type: dropdown
-    id: architecture
-    attributes:
-      label: Mac Architecture
-      description: Select your Mac's CPU architecture.
-      options:
-        - Apple Silicon (arm64)
-        - Intel (x86_64)
-    validations:
-      required: true
-
-  - type: dropdown
     id: package_type
     attributes:
       label: Package

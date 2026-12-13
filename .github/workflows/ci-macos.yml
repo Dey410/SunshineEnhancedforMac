@@ -62,8 +62,7 @@ jobs:
       contents: read
     runs-on: ${{ matrix.os }}
     outputs:
-      notarytool_submission_id_arm64: ${{ steps.notarize_submit.outputs.submission_id_arm64 }}
-      notarytool_submission_id_x86_64: ${{ steps.notarize_submit.outputs.submission_id_x86_64 }}
+      notarytool_submission_id: ${{ steps.notarize_submit.outputs.submission_id }}
     strategy:
       fail-fast: false
       matrix:
@@ -71,9 +70,6 @@ jobs:
           - os: "macos-15"
             name: "macOS-arm64"
             arch: "arm64"
-          - os: "macos-15-intel"
-            name: "macOS-x86_64"
-            arch: "x86_64"
     steps:
       - name: Install Apple certificate
         uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466  # v7.0.0
@@ -127,9 +123,8 @@ jobs:
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          # Homebrew publishes no Intel macOS bottles of OpenSSL, and the runner images' copies
-          # target the runner's own macOS, which would raise the DMG's minimum above
-          # MACOSX_DEPLOYMENT_TARGET. Build a static OpenSSL for the deployment target instead.
+          # The runner images' OpenSSL targets the runner's own macOS, which would raise the
+          # DMG's minimum above MACOSX_DEPLOYMENT_TARGET. Build a static OpenSSL for the deployment target instead.
           src="${RUNNER_TEMP}/openssl-src"
           mkdir -p "${src}"
           curl -fsSL -o "${src}/openssl.tar.gz" \
@@ -276,7 +271,6 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_NOTARYTOOL_PASSWORD: ${{ secrets.APPLE_NOTARYTOOL_PASSWORD }}
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           # Notarizing allows the signed .app to run on any Mac with no prompts.
           # If you don't notarize, users must jump through the "Open Anyway" hoop as well as run
@@ -293,7 +287,7 @@ jobs:
               --output-format json \
               | jq -r '.id')
             echo "Submission ID: ${submission_id}"
-            echo "submission_id_${MATRIX_ARCH}=${submission_id}" >> "${GITHUB_OUTPUT}"
+            echo "submission_id=${submission_id}" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Set artifact prefix
@@ -328,9 +322,6 @@ jobs:
           - os: "macos-15"
             name: "macOS-arm64"
             arch: "arm64"
-          - os: "macos-15-intel"
-            name: "macOS-x86_64"
-            arch: "x86_64"
     steps:
       - name: Install Apple certificate
         uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466  # v7.0.0
@@ -350,9 +341,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_NOTARYTOOL_PASSWORD: ${{ secrets.APPLE_NOTARYTOOL_PASSWORD }}
           MATRIX_NAME: ${{ matrix.name }}
-          SUBMISSION_ID: ${{ matrix.arch == 'arm64'
-            && needs.build_dmg.outputs.notarytool_submission_id_arm64
-            || needs.build_dmg.outputs.notarytool_submission_id_x86_64 }}
+          SUBMISSION_ID: ${{ needs.build_dmg.outputs.notarytool_submission_id }}
         run: |
           if [[ -z "${SUBMISSION_ID}" ]]; then
             echo "No submission ID found; skipping notarization wait."

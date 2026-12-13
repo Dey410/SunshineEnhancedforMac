@@ -7,6 +7,10 @@ project(SunshineEnhanced VERSION 0.0.0
 if(NOT APPLE)
     message(FATAL_ERROR "Sunshine Enhanced for Mac only supports building on macOS.")
 endif()
+if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"
+        OR (CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    message(FATAL_ERROR "Sunshine Enhanced for Mac only supports Apple silicon (arm64).")
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

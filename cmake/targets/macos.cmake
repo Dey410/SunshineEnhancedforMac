@@ -1,9 +1,9 @@
 # macos specific target definitions
 
 # The touch helper: a small app bundle inside Sunshine Enhanced for Mac.app/Contents/Helpers that owns the
-# macOS 27 virtual touchscreen. It's built for both architectures with the project's warning
-# flags. The build signs it like the host, without the HID entitlement; touch needs it signed
-# again with a development profile (scripts/macos_sign_touch_helper.sh).
+# macOS 27 virtual touchscreen. It's built with the project's warning flags. The build signs it
+# like the host, without the HID entitlement; touch needs it signed again with a development
+# profile (scripts/macos_sign_touch_helper.sh).
 configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
         "${CMAKE_BINARY_DIR}/touch_helper/Info.plist" @ONLY)
     add_executable(sunshine_enhanced_touch_helper MACOSX_BUNDLE
@@ -13,7 +13,7 @@ configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
     set_target_properties(sunshine_enhanced_touch_helper PROPERTIES
             OUTPUT_NAME "${TOUCH_HELPER_EXECUTABLE_NAME}"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/touch_helper/Info.plist"
-            OSX_ARCHITECTURES "arm64;x86_64"
+            OSX_ARCHITECTURES "arm64"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/touch_helper")
     target_include_directories(sunshine_enhanced_touch_helper PRIVATE "${CMAKE_SOURCE_DIR}")
     target_include_directories(sunshine_enhanced_touch_helper SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third-party")
@@ -53,7 +53,7 @@ configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
             BUNDLE_EXTENSION driver
             OUTPUT_NAME "${VIRTUAL_SPEAKER_BUNDLE_NAME}"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/virtual_speaker/Info.plist"
-            OSX_ARCHITECTURES "arm64;x86_64"
+            OSX_ARCHITECTURES "arm64"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/virtual_speaker")
     target_compile_definitions(sunshine_enhanced_virtual_speaker PRIVATE
             kDriver_Name="${VIRTUAL_SPEAKER_BUNDLE_NAME}"
@@ -84,7 +84,7 @@ configure_file("${SUNSHINE_SOURCE_ASSETS_DIR}/macos/touch_helper/Info.plist.in"
             BUNDLE_EXTENSION driver
             OUTPUT_NAME "${VIRTUAL_MICROPHONE_BUNDLE_NAME}"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/virtual_microphone/Info.plist"
-            OSX_ARCHITECTURES "arm64;x86_64"
+            OSX_ARCHITECTURES "arm64"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/virtual_microphone")
     target_compile_definitions(sunshine_enhanced_virtual_microphone PRIVATE
             kDriver_Name="${VIRTUAL_MICROPHONE_BUNDLE_NAME}"
