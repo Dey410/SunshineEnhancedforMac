@@ -70,7 +70,13 @@ public final class PairingNotifier {
     guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
       return false
     }
-    return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    // Only the answer leaves the callback: the macOS 15 SDK (Xcode 16, which CI uses) doesn't mark
+    // UNNotificationSettings Sendable, so `await notificationSettings()` doesn't compile with it.
+    return await withCheckedContinuation { continuation in
+      UNUserNotificationCenter.current().getNotificationSettings { settings in
+        continuation.resume(returning: settings.authorizationStatus == .denied)
+      }
+    }
   }
 
   /// Remove the notification once the device paired.
