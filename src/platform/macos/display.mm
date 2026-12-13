@@ -711,6 +711,24 @@ namespace platf {
     return display_names;
   }
 
+  std::vector<display_info_t> display_list() {
+    std::vector<display_info_t> displays;
+    const CGDirectDisplayID main_id = CGMainDisplayID();
+    const auto virtual_id = macos_virtual_display::active_display_id();
+    for (NSDictionary *item in [AVVideo displayNames]) {
+      const CGDirectDisplayID id = [item[@"id"] unsignedIntValue];
+      NSString *name = item[@"name"];
+      NSString *friendly_name = item[@"displayName"];
+      displays.push_back({
+        .name = name.UTF8String,
+        .friendly_name = friendly_name.UTF8String,
+        .primary = id == main_id,
+        .virtual_display = (virtual_id && *virtual_id == id) || macos_virtual_display::is_remote_display(id),
+      });
+    }
+    return displays;
+  }
+
   /**
    * @brief Returns if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.

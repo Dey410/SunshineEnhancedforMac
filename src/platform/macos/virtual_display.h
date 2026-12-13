@@ -72,10 +72,12 @@ namespace platf::macos_virtual_display {
    * @param config The stream's video configuration (client resolution and refresh rate).
    * @param layout The layout, as resolve_layout() gives it.
    * @param client_uuid Optional paired client UUID used to look up saved relative edge placement.
-   * @return A handle that keeps the display alive, or nullptr when the virtual display is disabled
-   *         or couldn't be created, in which case the stream uses the physical display.
+   * @param wanted Whether the client asked for the virtual display (true) or a physical one (false);
+   *        nullopt follows virtual_display_mode.
+   * @return A handle that keeps the display alive, or nullptr when the virtual display is disabled,
+   *         not wanted, or couldn't be created, in which case the stream uses the physical display.
    */
-  std::shared_ptr<void> acquire(const video::config_t &config, config::video_t::virtual_display_layout_e layout, const std::string &client_uuid = {});
+  std::shared_ptr<void> acquire(const video::config_t &config, config::video_t::virtual_display_layout_e layout, const std::string &client_uuid = {}, std::optional<bool> wanted = std::nullopt);
 
   /**
    * @brief Bring up the virtual display when a client launches a stream, before the encoder probe.
@@ -86,8 +88,9 @@ namespace platf::macos_virtual_display {
    * @param config The client's requested resolution and refresh rate.
    * @param layout The layout, as resolve_layout() gives it.
    * @param client_uuid Optional paired client UUID used to look up saved relative edge placement.
+   * @param wanted As for acquire().
    */
-  void hold_for_launch(const video::config_t &config, config::video_t::virtual_display_layout_e layout, const std::string &client_uuid = {});
+  void hold_for_launch(const video::config_t &config, config::video_t::virtual_display_layout_e layout, const std::string &client_uuid = {}, std::optional<bool> wanted = std::nullopt);
 
   /**
    * @brief Release the hold from hold_for_launch(), if any: the session now holds the display,

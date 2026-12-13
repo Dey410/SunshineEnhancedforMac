@@ -50,6 +50,7 @@
 #include "confighttp.h"
 #include "host_stream_control.h"
 #include "file_handler.h"
+#include "foundation_display_request.h"
 #include "globals.h"
 #include "hardware_metrics.h"
 #include "hdr_request_policy.h"
@@ -411,6 +412,26 @@ namespace nvhttp {
       // An HDR stream needs the display to be HDR from the start.
       config.dynamicRange = rtsp_stream::effective_hdr_requested(session) ? 1 : 0;
       return config;
+    }
+
+    // Brings up the display a starting game stream asks for: the virtual display, unless the
+    // client asked for a physical one, whose ID then picks the display to capture until the last
+    // stream ends. Returns that ID, for the caller's failure guard to clear, or nullopt.
+    std::optional<std::string> prepare_macos_display(rtsp_stream::launch_session_t &session) {
+      const bool game = session.role == remote_session::role_e::game;
+      std::optional<std::string> published_output;
+      if (game && !session.requested_physical_display.empty()) {
+        published_output = session.requested_physical_display;
+        config::set_runtime_output_name_override(published_output);
+      }
+      resolve_macos_layout(session);
+      platf::macos_virtual_display::hold_for_launch(
+        requested_display_config(session),
+        *session.virtual_display_layout_override,
+        session.client_uuid,
+        game ? session.requested_virtual_display : std::nullopt
+      );
+      return published_output;
     }
 
     std::int64_t now_seconds() {
@@ -1513,6 +1534,30 @@ namespace nvhttp {
       }
       launch_session->display_preparation_client_virtual_override = proc::display_policy::virtual_display_override(*launch_session);
 
+      // VoidLink's display target and strategy for this host. They win over the paired device's
+      // and the app's settings, as an explicit choice in the client does. Read after the display
+      // preparation above, which this host's macOS capture doesn't use.
+      const auto display_request = foundation_display::parse(
+        get_arg(args, "useVdd", ""),
+        get_arg(args, "display_name", ""),
+        get_arg(args, "customScreenMode", "")
+      );
+      launch_session->requested_virtual_display = foundation_display::wants_virtual_display(display_request);
+      launch_session->requested_physical_display = display_request.physical_display;
+      if (display_request.layout) {
+        launch_session->virtual_display_layout_override = *display_request.layout;
+      }
+      if (display_request.invalid_display) {
+        BOOST_LOG(warning) << "Ignoring a requested display that isn't one /displays lists"sv;
+      }
+      if (const auto wants_virtual = launch_session->requested_virtual_display) {
+        BOOST_LOG(info) << "Client asked to stream "sv << (*wants_virtual ? "the virtual display"sv : "physical display "sv)
+                        << launch_session->requested_physical_display;
+      }
+      if (display_request.layout) {
+        BOOST_LOG(info) << "Client asked for its own virtual display layout"sv;
+      }
+
       const auto original_client_name = boost::algorithm::trim_copy(launch_session->client_name);
       if (!original_client_name.empty() && is_placeholder_client_name(original_client_name)) {
         const auto resolved_display_client_name =
@@ -2414,6 +2459,10 @@ namespace nvhttp {
 
       tree.put("root.appversion", VERSION);
       tree.put("root.GfeVersion", GFE_VERSION);
+      // VoidLink and Moonlight V+ read the end of this as Foundation Sunshine's. VoidLink then
+      // offers its display target and strategy for this host, which /displays and
+      // foundation_display::parse() answer.
+      tree.put("root.SunshineVersion", std::string {PROJECT_NAME} + " " + PROJECT_VERSION + "." + std::string {foundation_display::compatibility_marker});
       tree.put("root.uniqueid", http::unique_id);
       tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
       tree.put("root.HardwareMetricsVersion", metrics_supported ? 1 : 0);
@@ -3674,12 +3723,7 @@ namespace nvhttp {
       }
       // Bring the client's virtual display up before the encoder probe.
       if (launch_session->role != remote_session::role_e::input) {
-        resolve_macos_layout(*launch_session);
-        platf::macos_virtual_display::hold_for_launch(
-          requested_display_config(*launch_session),
-          *launch_session->virtual_display_layout_override,
-          launch_session->client_uuid
-        );
+        pending_output_override = prepare_macos_display(*launch_session);
       }
 
         // Probe encoders again before streaming to ensure our chosen
@@ -4095,6 +4139,8 @@ namespace nvhttp {
       launch_session->client_virtual_display_override.reset();
       launch_session->virtual_display_mode_override = config::video_t::virtual_display_mode_e::disabled;
       launch_session->virtual_display_layout_override.reset();
+      launch_session->requested_virtual_display.reset();
+      launch_session->requested_physical_display.clear();
       launch_session->dd_config_option_override.reset();
       launch_session->virtual_display_preparation_override = false;
       launch_session->display_preparation_client_virtual_override.reset();
@@ -4150,12 +4196,7 @@ namespace nvhttp {
       }
       // Bring the client's virtual display up before the encoder probe.
       if (launch_session->role != remote_session::role_e::input) {
-        resolve_macos_layout(*launch_session);
-        platf::macos_virtual_display::hold_for_launch(
-          requested_display_config(*launch_session),
-          *launch_session->virtual_display_layout_override,
-          launch_session->client_uuid
-        );
+        pending_output_override = prepare_macos_display(*launch_session);
       }
 
       // Probe encoders again before streaming to ensure our chosen
@@ -4542,6 +4583,47 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  /**
+   * @brief Lists this host's displays in Foundation Sunshine's format.
+   * @details VoidLink asks for these when its user picks a physical display for this host, leaves
+   *          out the ones marked virtual, and sends the chosen one's `device_id` back as the launch's
+   *          `display_name` (foundation_display_request.h).
+   */
+  void getDisplays(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    auto verified_client = get_verified_cert(request);
+    if (!has_client_perm(verified_client, PERM::launch)) {
+      log_permission_denied("Displays"sv, "Launch apps"sv, verified_client, true);
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
+
+    auto displays = nlohmann::json::array();
+    for (const auto &display : platf::display_list()) {
+      displays.push_back({
+        {"index", displays.size()},
+        {"display_name", display.name},
+        {"device_id", display.name},
+        {"friendly_name", display.friendly_name},
+        {"is_primary", display.primary},
+        {"is_virtual", display.virtual_display},
+      });
+    }
+    nlohmann::json body {
+      {"status_code", 200},
+      {"status_message", "OK"},
+      {"count", displays.size()},
+      {"displays", std::move(displays)},
+    };
+
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/json");
+    response->write(SimpleWeb::StatusCode::success_ok, body.dump(), headers);
+    response->close_connection_after_response = true;
+  }
+
   void setup(const std::string &pkey, const std::string &cert) {
     conf_intern.pkey = pkey;
     conf_intern.servercert = cert;
@@ -4874,6 +4956,11 @@ namespace nvhttp {
       );
     };
     https_server.resource["^/api/abr/capabilities$"]["GET"] = getAbrCapabilities;
+    https_server.resource["^/displays$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
+      run_discovery_nvhttp([response = std::move(response), request = std::move(request)]() mutable {
+        getDisplays(std::move(response), std::move(request));
+      });
+    };
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);

@@ -153,6 +153,7 @@ namespace rtsp_stream {
     snapshot->client_undo_cmds = client_undo_cmds;
     snapshot->virtual_display = virtual_display;
     snapshot->virtual_display_layout_override = virtual_display_layout_override;
+    snapshot->requested_virtual_display = requested_virtual_display;
     snapshot->connection_path = connection_path;
     snapshot->capture_display_recovery = capture_display_recovery;
     snapshot->normal_vdd_identity_token = normal_vdd_identity_token;

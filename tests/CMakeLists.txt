@@ -381,6 +381,8 @@ sunshine_register_component(NAME test_component_config_parse TEST_SOURCE unit/te
     PRODUCT_SOURCES)
 sunshine_register_component(NAME test_component_config_virtual_display_layout TEST_SOURCE unit/test_config_virtual_display_layout.cpp
     PRODUCT_SOURCES)
+sunshine_register_component(NAME test_component_foundation_display_request TEST_SOURCE unit/test_foundation_display_request.cpp
+    PRODUCT_SOURCES)
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")

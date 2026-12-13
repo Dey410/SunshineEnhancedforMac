@@ -1288,8 +1288,12 @@ namespace platf::macos_virtual_display {
     return resolve_layout_details(requested, client_address, usb).layout;
   }
 
-  std::shared_ptr<void> acquire(const video::config_t &config, const config::video_t::virtual_display_layout_e layout, const std::string &client_uuid) {
-    if (config::video.virtual_display_mode == config::video_t::virtual_display_mode_e::disabled) {
+  std::shared_ptr<void> acquire(const video::config_t &config, const config::video_t::virtual_display_layout_e layout, const std::string &client_uuid, const std::optional<bool> wanted) {
+    if (!wanted.value_or(config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled)) {
+      // A paused game's display would keep the physical displays off, or in second place.
+      if (wanted) {
+        end_pause_hold();
+      }
       return nullptr;
     }
 
@@ -1326,8 +1330,8 @@ namespace platf::macos_virtual_display {
     std::uint64_t launch_hold_generation = 0;
   }  // namespace
 
-  void hold_for_launch(const video::config_t &config, const config::video_t::virtual_display_layout_e layout, const std::string &client_uuid) {
-    auto held = acquire(config, layout, client_uuid);
+  void hold_for_launch(const video::config_t &config, const config::video_t::virtual_display_layout_e layout, const std::string &client_uuid, const std::optional<bool> wanted) {
+    auto held = acquire(config, layout, client_uuid, wanted);
     if (!held) {
       return;
     }

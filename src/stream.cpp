@@ -588,6 +588,7 @@ namespace stream {
 
     std::shared_ptr<void> macos_virtual_display;  ///< Keeps this stream's virtual display alive.
     config::video_t::virtual_display_layout_e macos_virtual_display_layout {};  ///< As the launch asked; Automatic is resolved when the display is made.
+    std::optional<bool> macos_virtual_display_wanted;  ///< The client's display target, if it asked for one (foundation_display_request.h).
     std::optional<mic_stream::client_t> mic_client;  ///< The client's microphone, when it set one up.
     std::unique_ptr<mic_stream::registration_t> mic_registration;  ///< Plays the client's microphone, from start() to join().
 
@@ -3893,7 +3894,8 @@ namespace stream {
         session.macos_virtual_display = platf::macos_virtual_display::acquire(
           session.config.monitor,
           resolved.layout,
-          session.device_uuid
+          session.device_uuid,
+          session.macos_virtual_display_wanted
         );
         // The display launch brought up is the session's now.
         platf::macos_virtual_display::end_launch_hold();
@@ -4147,6 +4149,7 @@ namespace stream {
       session->video.ping_payload = launch_session.av_ping_payload;
       session->video.direct_usb = launch_session.direct_usb_video;
       session->macos_virtual_display_layout = launch_session.virtual_display_layout_override.value_or(config::video.virtual_display_layout);
+      session->macos_virtual_display_wanted = launch_session.requested_virtual_display;
       session->connection_path = launch_session.connection_path;
       if (launch_session.mic_requested) {
         mic_stream::client_t mic {launch_session.id};

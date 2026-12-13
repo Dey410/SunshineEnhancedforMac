@@ -991,6 +991,17 @@ beside it, and puts it back there in later sessions, as the main display too if
 you made it one. The positions are kept in `macos_virtual_display_positions` in
 Sunshine Enhanced's configuration folder.
 
+VoidLink can choose for itself in its settings for this host. **Target Display**
+picks the virtual display or one of the Mac's physical displays for its streams,
+in place of `virtual_display_mode` and `output_name`. **Use This Device As** picks
+the virtual display's layout: **Primary Display** is `extended_primary`, **Only
+Display** is `exclusive`, and **Secondary Display** is `extended`. Either one wins
+over the app's and the device's own settings; **Auto** leaves it to them. A
+stream that starts while another is running shares that stream's display.
+VoidLink offers these settings, and shows a beacon instead of the Wi-Fi symbol
+next to the host, because Sunshine Enhanced reports itself as compatible with
+Foundation Sunshine.
+
 ### virtual_display_keep_while_paused
 
 <table>

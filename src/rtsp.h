@@ -154,6 +154,10 @@ namespace rtsp_stream {
     bool capture_display_recovery = false;  ///< Preserve forced recovery over an app output pin.
     std::optional<config::video_t::virtual_display_mode_e> virtual_display_mode_override;
     std::optional<config::video_t::virtual_display_layout_e> virtual_display_layout_override;
+    // The display target a Foundation client (VoidLink) asked for: true for the virtual display,
+    // false for a physical one, unset to follow the settings. See foundation_display_request.h.
+    std::optional<bool> requested_virtual_display;
+    std::string requested_physical_display;  ///< With a physical target, the display's ID; empty for the one the settings pick.
     std::string connection_path;  ///< Classified transport path (`usb`, `neighbor`, `router`, `beyond_network`, etc.).
     std::optional<config::video_t::dd_t::config_option_e> dd_config_option_override;
     bool virtual_display_preparation_override = false;  ///< Allow an explicit virtual choice to apply its layout.

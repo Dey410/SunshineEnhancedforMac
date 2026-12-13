@@ -892,6 +892,17 @@ namespace platf {
   // the active platform capture backend for its unfiltered/default view.
   std::vector<std::string> display_names(mem_type_e hwdevice_type = mem_type_e::unknown);
 
+  /** @brief A display this host can capture, as `/displays` lists it for clients. */
+  struct display_info_t {
+    std::string name;  ///< Its name in display_names(), which output_name accepts.
+    std::string friendly_name;  ///< The display's own name, as the system shows it.
+    bool primary = false;  ///< The main display.
+    bool virtual_display = false;  ///< One of this host's own virtual displays.
+  };
+
+  /** @brief The displays display_names() lists, with what a client needs to pick one. */
+  std::vector<display_info_t> display_list();
+
   /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
