@@ -3952,6 +3952,9 @@ namespace stream {
       session.control.enet_recv_baseline = session.broadcast_ref->control_server._host->totalReceivedPackets;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
+      // The control thread checks this deadline as soon as it sees the session.
+      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+
       // Insert this session into the session list
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
@@ -3983,8 +3986,6 @@ namespace stream {
           }
         }
       }
-
-      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
       if (!session.audio_disabled) {
         session.audioThread = std::thread {audioThread, &session};

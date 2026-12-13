@@ -55,6 +55,8 @@ iterate = between(stream, "  void control_server_t::iterate(", "  namespace fec 
 stop_reason = between(stream, "  enum class stop_reason_e {", "  struct session_t {")
 stop = between(stream, "    static void request_stop(session_t &session,", "    void join(session_t &session,")
 reap = between(stream, "          if (now > session->pingTimeout) {", "          const bool game_session_requires_shutdown =")
+# How start() hands a session to the control thread.
+publish = between(stream, "      session.control.expected_peer_address = addr_string;", "      auto addr = boost::asio::ip::make_address(addr_string);")
 
 program = r'''
 #include <cassert>
@@ -172,6 +174,7 @@ struct session_t {
   struct { ENetPeer *peer = nullptr; std::uint32_t enet_recv_baseline = 0; std::string expected_peer_address; } control;
   struct { int controlProtocolType = 0; } config;
   int input = 0;
+  struct broadcast_ctx_t *broadcast_ref = nullptr;
   std::shared_ptr<event_t> shutdown_event = std::make_shared<event_t>();
   event_t controlEnd;
 };
@@ -185,7 +188,7 @@ void send_termination(session_t *) { ++termination_sends; }
 struct control_server_t {
   void flush() { ++control_flushes; }
   std::unique_ptr<host_t> _host = std::make_unique<host_t>();
-  std::unique_ptr<std::vector<session_t *>> _sessions = std::make_unique<std::vector<session_t *>>();
+  lockable_t<std::vector<session_t *>> _sessions;
   lockable_t<std::unordered_map<ENetPeer *, session_t *>> _peer_to_session;
   session_t *get_session(ENetPeer *peer, std::uint32_t) {
     auto it = _peer_to_session->find(peer); return it == _peer_to_session->end() ? nullptr : it->second;
@@ -200,6 +203,13 @@ void reap_sessions(control_server_t *server, std::chrono::steady_clock::time_poi
 ''' + reap + r'''
     ++pos;
   }
+}
+struct broadcast_ctx_t { control_server_t &control_server; };
+constexpr int START_PACING_REJECTED = -2;
+template<class... T> bool pacing_admits_locked(const T &...) { return true; }
+int publish(session_t &session, const std::string &addr_string) {
+''' + publish + r'''
+  return 0;
 }
 }
 void connect(stream::control_server_t &server, stream::session_t &session, ENetPeer &peer) {
@@ -327,6 +337,24 @@ int main() {
     connect(reload_server, after_reload, new_peer);
     assert(prior_peer.calls == 1 && prior_peer.minimum == 60000 && prior_peer.maximum == 60000);
     assert(new_peer.calls == 0 && new_peer.minimum == 5000 && new_peer.maximum == 30000);
+  }
+  // The control thread may look at a session the moment start() publishes it, before the client
+  // has connected: its deadline must be set by then, or it counts as timed out.
+  {
+    stream::control_server_t starting_server;
+    stream::broadcast_ctx_t broadcast {starting_server};
+    stream::session_t starting;
+    starting.broadcast_ref = &broadcast;
+    const auto before = std::chrono::steady_clock::now();
+    assert(stream::publish(starting, "peer") == 0);
+    stream::reap_sessions(&starting_server, std::chrono::steady_clock::now());
+    assert(starting.state == stream::session::state_e::RUNNING && !starting.client_disconnected);
+    assert(starting_server._sessions->size() == 1);
+    assert(starting.pingTimeout >= before + config::stream.ping_timeout);
+    // A client that never connects still times out.
+    stream::reap_sessions(&starting_server, starting.pingTimeout + 1ns);
+    assert(starting.state == stream::session::state_e::STOPPING && starting.client_disconnected);
+    assert(starting_server._sessions->empty());
   }
   stream::control_server_t server;
   stream::session_t first, second, third;
