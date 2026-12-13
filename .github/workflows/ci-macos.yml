@@ -26,6 +26,9 @@ on:
         required: false
         type: string
         default: ''
+    # A release build reads these from the "release" environment, which only version tags can use.
+    # The three notarization secrets stay unset until there is a Developer ID; without them the
+    # release is signed but not notarized.
     secrets:
       # email address
       APPLE_ID:
@@ -37,13 +40,15 @@ on:
       # https://support.apple.com/en-us/102654
       APPLE_NOTARYTOOL_PASSWORD:
         required: false
-      # Developer ID Application: Full Name (TEAMIDHERE)
+      # "Developer ID Application: Full Name (TEAMIDHERE)", or until there is one, the name of a
+      # self-signed code signing certificate. Keep it unchanged between releases: macOS ties the
+      # privacy permissions people grant to it.
       APPLE_CODESIGN_IDENTITY:
         required: false
-      # pkcs12 export from Xcode in base64
+      # pkcs12 export of that certificate and its private key, in base64
       APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:
         required: false
-      # pkcs12 password added by Xcode export
+      # password of that pkcs12 export
       APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD:
         required: false
 
@@ -60,6 +65,9 @@ jobs:
     name: ${{ matrix.name }}
     permissions:
       contents: read
+    # Only a release build uses the "release" environment and its signing secrets. Every other
+    # build has none and signs ad hoc.
+    environment: ${{ inputs.publish_release == 'true' && 'release' || '' }}
     runs-on: ${{ matrix.os }}
     outputs:
       notarytool_submission_id: ${{ steps.notarize_submit.outputs.submission_id }}
@@ -71,12 +79,23 @@ jobs:
             name: "macOS-arm64"
             arch: "arm64"
     steps:
-      - name: Install Apple certificate
-        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466  # v7.0.0
+      - name: Check signing secrets
         if: inputs.publish_release == 'true'
-        with:
-          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
-          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD }}
+        env:
+          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          CERTIFICATE_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          CERTIFICATE_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD }}
+        run: |
+          # Without them a release would quietly fall back to an ad-hoc signature, and installing
+          # it would make everyone grant the app's permissions again.
+          missing=""
+          [[ -n "${APPLE_CODESIGN_IDENTITY}" ]] || missing+=" APPLE_CODESIGN_IDENTITY"
+          [[ -n "${CERTIFICATE_BASE64}" ]] || missing+=" APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64"
+          [[ -n "${CERTIFICATE_P12_PASSWORD}" ]] || missing+=" APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD"
+          if [[ -n "${missing}" ]]; then
+            echo "::error::A release build needs these secrets in the release environment:${missing}"
+            exit 1
+          fi
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
@@ -138,12 +157,21 @@ jobs:
           make -j "$(sysctl -n hw.ncpu)" build_sw
           make install_sw
 
+      # Imported only now, so the Homebrew installs and the OpenSSL build never run with the signing
+      # key in reach. The build already signs the app in the build tree, so it is needed from here.
+      - name: Install signing certificate
+        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466  # v7.0.0
+        if: inputs.publish_release == 'true'
+        with:
+          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD }}
+
       - name: Configure
         env:
           APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
         run: |
-          # Without a Developer ID identity, sign ad hoc ("-"): bundling rewrites the libraries,
-          # and an unsigned build won't launch on Apple Silicon.
+          # Every build but a release has no signing identity and signs ad hoc ("-"): bundling
+          # rewrites the libraries, and an unsigned build won't launch on Apple Silicon.
           mkdir -p build
           cmake \
             -B build \
@@ -308,12 +336,17 @@ jobs:
           path: artifacts/
           if-no-files-found: error
 
+  # Waits for notarization and staples the ticket, then publishes the DMG as build-<name>. Without the
+  # notarization secrets there is no submission, and the signed DMG is published as it is.
   notarize_dmg:
     name: Notarize ${{ matrix.name }}
     needs: build_dmg
     if: inputs.publish_release == 'true'
     permissions:
       contents: read
+    # The notarization secrets live in the release environment. Notarizing and stapling don't sign
+    # anything, so this job never imports the certificate.
+    environment: release
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -323,12 +356,6 @@ jobs:
             name: "macOS-arm64"
             arch: "arm64"
     steps:
-      - name: Install Apple certificate
-        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466  # v7.0.0
-        with:
-          p12-file-base64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
-          p12-password: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD }}
-
       - name: Download DMG artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
