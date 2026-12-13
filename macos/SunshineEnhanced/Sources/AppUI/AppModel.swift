@@ -66,6 +66,9 @@ public final class AppModel {
   public private(set) var clientRecentSessions: [String: [SessionSummary]] = [:]
   /// The paired devices.
   public private(set) var clients: [PairedClient] = []
+  /// Whether all paired devices have the same options, or nil while that isn't known or the service
+  /// can't do it.
+  public private(set) var sharesClientOptions: Bool?
   /// Configured apps from `apps.json`.
   public private(set) var apps: [AppEntry] = []
   private(set) var appsLoaded = false
@@ -112,6 +115,9 @@ public final class AppModel {
   public private(set) var streamTimerRemainingSeconds = 0
   public var streamTimerAction: StreamTimerAction = .notify
   public private(set) var streamTimerExpiredNotice = false
+
+  /// The tests open in windows of their own.
+  public let testWindows = TestWindows()
 
   /// Whether this app can start and stop the service: not when attached to one.
   public let canControlService: Bool
@@ -522,7 +528,8 @@ public final class AppModel {
 
       if full {
         let recent = try await client.recentSessions(limit: Self.recentCount + 1)
-        let clients = try await client.pairedClients()
+        let list = try await client.clientList()
+        let clients = list.namedCerts
         let config = try await client.config()
         let apps = try? await client.apps()
         let perms = try? await client.macosPermissions()
@@ -535,6 +542,7 @@ public final class AppModel {
         }
         self.recent = Array(recent.filter { $0.endTime != nil }.prefix(Self.recentCount))
         self.clients = clients
+        self.sharesClientOptions = list.sharedOptions
         if selectedDeviceID == nil || !clients.contains(where: { $0.id == selectedDeviceID }) {
           selectedDeviceID = clients.first?.id
         }
@@ -806,7 +814,8 @@ public final class AppModel {
         encodeLatencyMs: stream.encodeLatencyMs,
         frameIntervalJitterMs: stream.frameIntervalJitterMs,
         clientReportedLosses: stream.clientReportedLosses,
-        idrRequests: stream.idrRequests
+        idrRequests: stream.idrRequests,
+        refInvalidations: stream.refInvalidations
       )
       if let last = series.last, now.timeIntervalSince(last.timestamp) < 0.8 {
         series[series.count - 1] = point
@@ -974,6 +983,22 @@ public final class AppModel {
     var updated = device
     updated.displayModeOverride = mode
     await saveClient(updated)
+  }
+
+  /// Give every paired device `device`'s options and keep them the same from then on, or let each
+  /// have its own again.
+  public func setSharesClientOptions(_ shared: Bool, from device: PairedClient) async {
+    guard let client else { return }
+    do {
+      if try await client.setSharedClientOptions(shared, from: device.uuid) {
+        sharesClientOptions = shared
+      } else {
+        notice = String(localized: "Couldn't change whether devices share their options.")
+      }
+    } catch {
+      notice = String(localized: "Couldn't change whether devices share their options.")
+    }
+    await refresh(full: true)
   }
 
   @discardableResult
@@ -1360,19 +1385,25 @@ public final class AppModel {
     }
   }
 
-  /// Reorder configured applications by UUID list.
+  /// Reorder configured applications by UUID list, and have devices show them in that order.
   @discardableResult
   public func reorderApps(uuids: [String]) async -> Bool {
     guard let client else { return false }
-    do {
-      let ok = try await client.reorderApps(uuids: uuids)
-      if ok {
-        await refresh(full: true)
-      }
-      return ok
-    } catch {
+    guard (try? await client.reorderApps(uuids: uuids)) == true else {
+      notice = String(localized: "Couldn't change the order.")
       return false
     }
+    // Show it now: a refresh that is already running may still bring the old order.
+    let places = Dictionary(uuids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    apps = apps.enumerated().sorted {
+      (places[$0.element.uuid] ?? .max, $0.offset) < (places[$1.element.uuid] ?? .max, $1.offset)
+    }.map(\.element)
+    var kept = true
+    if config?.keepsAppOrder != true {
+      kept = await change(ServiceConfig.Key.keepsAppOrder, rawValue: ServiceConfig.string(for: true)) { $0.keepsAppOrder = true }
+    }
+    await refresh(full: true)
+    return kept
   }
 
   /// Unpair every paired device at once (`POST /api/clients/unpair-all`).
@@ -1383,6 +1414,7 @@ public final class AppModel {
       let ok = try await client.unpairAllClients()
       if ok {
         clients = []
+        sharesClientOptions = nil
         selectedDeviceID = nil
         await refresh(full: true)
       } else {

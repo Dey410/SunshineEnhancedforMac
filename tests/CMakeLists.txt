@@ -526,6 +526,8 @@ sunshine_register_component(NAME test_component_input_geometry_transport TEST_SO
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_video_adaptive_pacing TEST_SOURCE unit/test_video_adaptive_pacing.cpp)
 sunshine_register_component(NAME test_component_video_fec_status TEST_SOURCE unit/test_video_fec_status.cpp)
+sunshine_register_component(NAME test_component_shared_client_options TEST_SOURCE unit/test_shared_client_options.cpp
+    LINK_LIBRARIES nlohmann_json::nlohmann_json Boost::property_tree OpenSSL::Crypto)
 sunshine_register_component(NAME test_component_encoder_probe_policy TEST_SOURCE unit/test_encoder_probe_policy.cpp)
 sunshine_register_component(NAME test_component_resource_config_catalog TEST_SOURCE unit/test_config_catalog_contract.cpp
     INCLUDE_DIRECTORIES "${SUNSHINE_TEST_GENERATED_INCLUDE_DIR}")

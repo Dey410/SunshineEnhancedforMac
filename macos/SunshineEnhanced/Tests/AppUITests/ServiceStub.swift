@@ -25,6 +25,11 @@ final class ServiceStub: @unchecked Sendable {
     lock.withLock { replies[route] = .init(status: status, body: body) }
   }
 
+  /// Answer a path with something that isn't text.
+  func set(_ route: String, data: Data) {
+    lock.withLock { replies[route] = .init(data: data) }
+  }
+
   /// Everything asked so far.
   var requests: [Request] { lock.withLock { recorded } }
 

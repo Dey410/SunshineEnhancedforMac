@@ -753,6 +753,12 @@ namespace session_history::storage {
     return true;
   }
 
+  // How often a device may lose the picture before its stream counts as degraded or failed.
+  // StreamVerdict in the app explains verdicts by the same numbers.
+  constexpr std::int64_t MIN_INTERRUPTIONS = 3;
+  constexpr double DEGRADED_INTERRUPTIONS_PER_MINUTE = 0.5;
+  constexpr double FAILED_INTERRUPTIONS_PER_MINUTE = 20.0;
+
   bool process_end(sqlite3 *db, const std::string &uuid) {
     return process_end_at(db, uuid, now_unix());
   }
@@ -765,10 +771,14 @@ namespace session_history::storage {
         "SELECT COUNT(*), "
         "SUM(CASE WHEN encode_latency_ms > 16 THEN 1 ELSE 0 END), "
         "MAX(client_reported_losses), "
-        "MAX(frames_sent) "
+        "MAX(frames_sent), "
+        "MAX(idr_requests + ref_invalidations), "
+        "? - (SELECT start_time_unix FROM sessions WHERE uuid = ?) "
         "FROM samples WHERE session_uuid = ?");
       if (stmt) {
-        sqlite3_bind_text(stmt.get(), 1, uuid.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_double(stmt.get(), 1, end_time);
+        sqlite3_bind_text(stmt.get(), 2, uuid.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt.get(), 3, uuid.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
           int sample_count = sqlite3_column_int(stmt.get(), 0);
           int high_latency_count = sqlite3_column_int(stmt.get(), 1);
@@ -777,10 +787,15 @@ namespace session_history::storage {
 
           if (sample_count > 0) {
             double loss_ratio = max_frames_sent > 0 ? static_cast<double>(max_reported_losses) / static_cast<double>(max_frames_sent) : 0;
+            // Clients can't report a frame none of whose packets arrived, but they do ask for a
+            // new picture after it. A few of those belong to any stream over Wi-Fi.
+            const auto interruptions = std::max<std::int64_t>(max_reported_losses, sqlite3_column_int64(stmt.get(), 4));
+            const double minutes = std::max(sqlite3_column_double(stmt.get(), 5) / 60.0, 1.0);
+            const double per_minute = interruptions < MIN_INTERRUPTIONS ? 0.0 : static_cast<double>(interruptions) / minutes;
 
-            if (loss_ratio > 0.05) {
+            if (loss_ratio > 0.05 || per_minute > FAILED_INTERRUPTIONS_PER_MINUTE) {
               verdict = "failed";
-            } else if (high_latency_count > 0 || max_reported_losses > 0) {
+            } else if (high_latency_count > 0 || per_minute > DEGRADED_INTERRUPTIONS_PER_MINUTE) {
               verdict = "degraded";
             } else {
               verdict = "healthy";

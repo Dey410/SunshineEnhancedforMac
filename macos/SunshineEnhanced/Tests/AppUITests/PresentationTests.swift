@@ -147,6 +147,7 @@ private func stream(_ name: String) -> ActiveSession {
     #expect(Formatting.layout("") == nil)
 
     #expect(Formatting.deviceSymbol(for: "iPad Pro 11\"") == "ipad.landscape")
+    #expect(Formatting.deviceSymbol(for: "iPad mini") == "ipad.landscape")
     #expect(Formatting.deviceSymbol(for: "iPhone 16 Pro") == "iphone")
     #expect(Formatting.deviceSymbol(for: "MacBook Pro") == "laptopcomputer")
     #expect(Formatting.deviceSymbol(for: "Mac") == "desktopcomputer")

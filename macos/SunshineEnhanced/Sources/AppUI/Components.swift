@@ -56,7 +56,7 @@ func copyToPasteboard(_ text: String) {
 
 /// Compact pill showing an address (`LAN 192.168.1.20` or shortened IPv6) with 1-click copy.
 struct CopyableAddressPill: View {
-  let title: LocalizedStringKey
+  var title: LocalizedStringKey?
   let address: String
   var maxDisplayLength: Int = 22
   @State private var copied = false
@@ -78,8 +78,10 @@ struct CopyableAddressPill: View {
       }
     } label: {
       HStack(spacing: 5) {
-        Text(title)
-          .foregroundStyle(.secondary)
+        if let title {
+          Text(title)
+            .foregroundStyle(.secondary)
+        }
         Text(verbatim: displayAddress)
           .monospaced()
         Image(systemName: copied ? "checkmark" : "doc.on.doc")

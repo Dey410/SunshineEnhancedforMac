@@ -3,7 +3,8 @@ import HostKit
 import SwiftUI
 
 /// Why the service calls a stream healthy or not, read from its samples. This follows the rule in
-/// `process_end_at` (session_history_storage.cpp): one slow sample or one lost frame is enough.
+/// `process_end_at` (session_history_storage.cpp): one slow sample is enough, while a few
+/// interruptions are normal.
 struct StreamVerdict: Equatable {
   /// Host latency above this many milliseconds counts as slow.
   static let slowMs = 16.0
@@ -11,13 +12,17 @@ struct StreamVerdict: Equatable {
   var samples = 0
   var slow = 0
   var slowestMs = 0.0
-  var losses = 0
+  var interruptions = 0
+  var minutes = 0.0
 
   init(_ samples: [SessionSample]) {
     self.samples = samples.count
     slow = samples.count { $0.encodeLatencyMs > Self.slowMs }
     slowestMs = samples.map(\.encodeLatencyMs).max() ?? 0
-    losses = samples.map(\.clientReportedLosses).max() ?? 0
+    interruptions = samples.map(\.interruptions).max() ?? 0
+    if let first = samples.first, let last = samples.last {
+      minutes = last.timestamp.timeIntervalSince(first.timestamp) / 60
+    }
   }
 
   /// The share of slow samples, such as `0.2%`, or `<0.1%` when it would round to nothing.
@@ -29,12 +34,17 @@ struct StreamVerdict: Equatable {
   /// What the samples say about the service's verdict, or nil when they don't explain it.
   func explanation(for verdict: String) -> String? {
     guard samples > 0 else { return nil }
-    if slow == 0, losses == 0 {
+    if slow == 0, interruptions == 0 {
       return verdict == "healthy" ? String(localized: "No packet loss, and host latency never passed 16 ms.") : nil
     }
     var parts: [String] = []
-    if losses > 0 {
-      parts.append(String(localized: "The device reported \(losses) lost frames."))
+    if interruptions > 0 {
+      if minutes > 1, Double(interruptions) / minutes >= 0.1 {
+        let rate = String(format: "%.1f", Double(interruptions) / minutes)
+        parts.append(String(localized: "The picture was interrupted \(interruptions) times, \(rate) a minute on average."))
+      } else {
+        parts.append(String(localized: "The picture was interrupted \(interruptions) times."))
+      }
     }
     if slow > 0 {
       let peak = String(format: "%.0f", slowestMs)
@@ -159,7 +169,7 @@ struct StreamHeader: View {
           Formatting.when(session.startTime),
           Formatting.duration(session.durationSeconds),
           Formatting.shown(app: session.appName, layout: session.layout),
-          session.clientAddress,
+          LinkProbe.plain(session.clientAddress),
         ]
         .compactMap { $0 }
         .filter { !$0.isEmpty }
@@ -196,9 +206,9 @@ struct StreamMetrics: View {
 
   private var network: String {
     guard !samples.isEmpty else { return "–" }
-    let losses = samples.map(\.clientReportedLosses).max() ?? 0
+    let interruptions = samples.map(\.interruptions).max() ?? 0
     let jitter = String(format: "%.1f ms", samples.map(\.frameIntervalJitterMs).max() ?? 0)
-    return String(localized: "\(losses) loss · \(jitter) jitter")
+    return String(localized: "\(interruptions) interruptions · \(jitter) jitter")
   }
 
   private var load: String {

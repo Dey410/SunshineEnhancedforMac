@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       notifier.notifyStreamTimerFinished(disconnected: disconnected)
     }
     model.onStreamActivity = { [notifier] notice in notifier.notifyStream(notice) }
+    model.testWindows.onOpen = { [windows] in windows.windowOpened(.auxiliary) }
+    model.testWindows.onClose = { [windows] in windows.windowClosed(.auxiliary) }
     coordinator.onShowRequest = { [opener] window in opener.open(window) }
     coordinator.onQuitRequest = { [weak self] sender in self?.quit(for: sender) }
     coordinator.startListening()

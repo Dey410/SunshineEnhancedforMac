@@ -140,7 +140,7 @@ public struct MenuBarPanel: View {
 
       if !model.streams.isEmpty {
         ForEach(model.streams) { stream in
-          StreamCard(model: model, stream: stream, expanded: stream.id == focusedStreamID) {
+          StreamCard(model: model, opener: opener, stream: stream, expanded: stream.id == focusedStreamID) {
             withAnimation(.easeInOut(duration: 0.15)) { selectedStreamID = stream.id }
           }
         }
@@ -457,6 +457,7 @@ private struct IconToggleStyle: ToggleStyle {
 /// one is expanded, and a click on another expands that one instead.
 private struct StreamCard: View {
   let model: AppModel
+  let opener: WindowOpener
   let stream: ActiveSession
   let expanded: Bool
   let onExpand: () -> Void
@@ -530,6 +531,27 @@ private struct StreamCard: View {
           rate("Host Latency", stream.encodeLatencyMs > 0 ? String(format: "%.1f", stream.encodeLatencyMs) : "–", "ms")
         }
         .fixedSize(horizontal: false, vertical: true)
+
+        if model.health(of: stream).isUnstable {
+          Button {
+            model.openDiagnostics(.doctor)
+            opener.open(.main)
+          } label: {
+            HStack(spacing: 6) {
+              Label(ConnectionHealth.title(path: stream.connectionPath), systemImage: "exclamationmark.triangle.fill")
+                .fontWeight(.medium)
+                .foregroundStyle(.orange)
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .font(.caption)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+          }
+          .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 6))
+          .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 6))
+          .help("Find out where the connection breaks")
+        }
 
         Divider()
         StreamTuning(model: model, stream: stream)

@@ -8,10 +8,16 @@ public struct HostAddresses: Equatable, Sendable {
   public var lanIPv4: String?
   /// A stable global IPv6 address, which reaches the Mac from outside its network; nil when it has none.
   public var globalIPv6: String?
+  /// The router of the Mac's network, or nil.
+  public var router: String?
+  /// Whether the Mac is on that network over Wi-Fi rather than a cable.
+  public var usesWiFi: Bool
 
-  public init(lanIPv4: String? = nil, globalIPv6: String? = nil) {
+  public init(lanIPv4: String? = nil, globalIPv6: String? = nil, router: String? = nil, usesWiFi: Bool = false) {
     self.lanIPv4 = lanIPv4
     self.globalIPv6 = globalIPv6
+    self.router = router
+    self.usesWiFi = usesWiFi
   }
 
   /// The addresses of the interface macOS routes through, from the network configuration.
@@ -25,9 +31,11 @@ public struct HostAddresses: Equatable, Sendable {
       SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any]
     }
     var addresses = HostAddresses()
+    var lanInterface: String?
     if let primary = value("State:/Network/Global/IPv4")?["PrimaryInterface"] as? String {
       if !isVirtualInterface(primary) {
         addresses.lanIPv4 = pickIPv4(value("State:/Network/Interface/\(primary)/IPv4")?["Addresses"] as? [String] ?? [])
+        lanInterface = primary
       }
     }
     if addresses.lanIPv4 == nil {
@@ -42,9 +50,17 @@ public struct HostAddresses: Equatable, Sendable {
       for iface in interfaces {
         if let ip = pickIPv4(value("State:/Network/Interface/\(iface)/IPv4")?["Addresses"] as? [String] ?? []) {
           addresses.lanIPv4 = ip
+          lanInterface = iface
           break
         }
       }
+    }
+    if let lanInterface {
+      // The service's own entry: the global one names a VPN's router while one is on.
+      let services = SCDynamicStoreCopyMultiple(store, nil, ["State:/Network/Service/[^/]+/IPv4"] as CFArray)
+        as? [String: [String: Any]] ?? [:]
+      addresses.router = services.values.first { $0["InterfaceName"] as? String == lanInterface }?["Router"] as? String
+      addresses.usesWiFi = value("State:/Network/Interface/\(lanInterface)/AirPort") != nil
     }
     if let interface = value("State:/Network/Global/IPv6")?["PrimaryInterface"] as? String,
        let state = value("State:/Network/Interface/\(interface)/IPv6") {

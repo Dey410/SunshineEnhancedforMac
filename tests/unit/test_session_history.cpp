@@ -410,6 +410,33 @@ TEST(SessionHistoryStorage, LargeLossRatioProducesFailedVerdict) {
   EXPECT_EQ(detail->summary.verdict, "failed");
 }
 
+TEST(SessionHistoryStorage, VerdictFollowsHowOftenThePictureWasInterrupted) {
+  auto db = open_history();
+  ASSERT_TRUE(db);
+  const auto verdict = [&](const std::string &uuid, double minutes, std::int64_t losses, std::uint32_t idr, std::uint32_t invalidations) {
+    EXPECT_TRUE(session_history::storage::process_begin_at(db.get(), metadata(uuid), 60.0));
+    auto row = sample(uuid, 61.0, 100'000);
+    row.client_reported_losses = losses;
+    row.idr_requests = idr;
+    row.ref_invalidations = invalidations;
+    EXPECT_TRUE(session_history::storage::process_sample(db.get(), row, 10));
+    EXPECT_TRUE(session_history::storage::process_end_at(db.get(), uuid, 60.0 + minutes * 60.0));
+    const auto detail = session_history::storage::read_session_detail(db.get(), uuid, true, 10, 10);
+    return detail ? detail->summary.verdict : std::string {};
+  };
+  // A few are normal, also in a stream too short to say how often they happen.
+  EXPECT_EQ(verdict("an hour", 61, 1, 2, 0), "healthy");
+  EXPECT_EQ(verdict("half an hour", 32, 4, 4, 0), "healthy");
+  EXPECT_EQ(verdict("seconds", 0.1, 0, 2, 0), "healthy");
+  // Requests tell of lost pictures the device had no packet of to report.
+  EXPECT_EQ(verdict("bursts", 72, 0, 486, 0), "degraded");
+  EXPECT_EQ(verdict("invalidations", 10, 0, 0, 30), "degraded");
+  EXPECT_EQ(verdict("reports", 10, 30, 0, 0), "degraded");
+  EXPECT_EQ(verdict("constant", 4, 0, 195, 0), "failed");
+  // One loss is both reported and asked about: counted once.
+  EXPECT_EQ(verdict("both", 60, 20, 20, 0), "healthy");
+}
+
 TEST(SessionHistoryStorage, HistoryCountPruningKeepsMostRecentlyEndedSessions) {
   auto db = open_history();
   ASSERT_TRUE(db);

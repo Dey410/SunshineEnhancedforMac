@@ -718,7 +718,7 @@ namespace stream {
       std::atomic<std::int32_t> frame_jitter_us100 {-1};  // host transit-time jitter in 1/100 ms units, or -1 if unavailable
       std::atomic<std::int64_t> last_frame_index {0};
       /// Index of the newest frame whose send began, or -1 before the first one.
-      /// Written only with host_adaptive_pacing, which fences client reports on it.
+      /// Client loss reports are checked against it.
       std::atomic<std::int64_t> wire_frame_index {-1};
       /// Frames abandoned by a socket send failure; adaptive pacing treats a rise as loss.
       std::atomic<std::uint64_t> video_send_failures {0};
@@ -1646,19 +1646,17 @@ namespace stream {
 
     // Client to host SS_FRAME_FEC_STATUS: one report per FEC block that needed
     // recovery or was dropped. (Host to client, the same number is Set RGB LED.)
+    // Clients that send these don't send IDX_LOSS_STATS, so both can count into one total.
     server->map(pacing::fec_status_packet_type, [](session_t *session, const std::string_view &payload) {
-      if (!session->video.adaptive_pacing_enabled.load(std::memory_order_acquire)) {
-        // Off: behave as before this type had a handler.
-        BOOST_LOG(debug)
-          << "type [Unknown] { "sv << util::hex(pacing::fec_status_packet_type).to_string_view() << " }"sv << std::endl
-          << "---data---"sv << std::endl
-          << util::hex_vec(payload) << std::endl
-          << "---end data---"sv;
-        return;
-      }
       const auto last_sent = last_sent_frame(session);
+      const auto lost_before = session->video.fec_reports.lost_frames();
       const auto report = session->video.fec_reports.record(payload, last_sent);
       if (!report) {
+        return;
+      }
+      saturating_add_relaxed(session->stats.client_reported_losses,
+                             static_cast<std::int64_t>(session->video.fec_reports.lost_frames() - lost_before));
+      if (!session->video.adaptive_pacing_enabled.load(std::memory_order_acquire)) {
         return;
       }
       // record() accepted it, so `last_sent` is set.
@@ -2485,9 +2483,7 @@ namespace stream {
       const int session_fec_percentage = session->video.fec_percentage.load(std::memory_order_relaxed);
       const bool adaptive_pacing_on = session->video.adaptive_pacing_enabled.load(std::memory_order_acquire);
       auto fecPercentage = session_fec_percentage;
-      if (adaptive_pacing_on) {
-        session->stats.wire_frame_index.store(packet->frame_index(), std::memory_order_relaxed);
-      }
+      session->stats.wire_frame_index.store(packet->frame_index(), std::memory_order_relaxed);
 
       // Insert space for packet headers
       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;

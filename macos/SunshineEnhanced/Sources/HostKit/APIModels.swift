@@ -56,6 +56,8 @@ public struct ActiveSession: Decodable, Equatable, Sendable, Identifiable {
   public var frameIntervalJitterMs: Double
   public var clientReportedLosses: Int
   public var idrRequests: Int
+  /// Lost frames the device worked around without asking for a whole new picture.
+  public var refInvalidations: Int
   public var bytesSent: Int64
   /// Paired client UUID for this active session, if known.
   public var clientUuid: String
@@ -76,7 +78,7 @@ public struct ActiveSession: Decodable, Equatable, Sendable, Identifiable {
               codec: String, hdr: Bool = false, yuv444: Bool = false, uptimeSeconds: Double, actualFps: Double,
               actualBitrateKbps: Double, encoderBitrateKbps: Int = 0, requestedBitrateKbps: Int = 0,
               encodeLatencyMs: Double = 0, frameIntervalJitterMs: Double = 0, clientReportedLosses: Int = 0,
-              idrRequests: Int = 0, bytesSent: Int64 = 0, clientUuid: String = "", connectionPath: String = "",
+              idrRequests: Int = 0, refInvalidations: Int = 0, bytesSent: Int64 = 0, clientUuid: String = "", connectionPath: String = "",
               layout: String = "", displayScale: Int = 0, clientAddress: String = "", micActive: Bool = false) {
     self.uuid = uuid
     self.clientName = clientName
@@ -96,6 +98,7 @@ public struct ActiveSession: Decodable, Equatable, Sendable, Identifiable {
     self.frameIntervalJitterMs = frameIntervalJitterMs
     self.clientReportedLosses = clientReportedLosses
     self.idrRequests = idrRequests
+    self.refInvalidations = refInvalidations
     self.bytesSent = bytesSent
     self.clientUuid = clientUuid
     self.connectionPath = connectionPath
@@ -125,6 +128,7 @@ public struct ActiveSession: Decodable, Equatable, Sendable, Identifiable {
     frameIntervalJitterMs = try c.decodeIfPresent(Double.self, forKey: .frameIntervalJitterMs) ?? 0
     clientReportedLosses = try c.decodeIfPresent(Int.self, forKey: .clientReportedLosses) ?? 0
     idrRequests = try c.decodeIfPresent(Int.self, forKey: .idrRequests) ?? 0
+    refInvalidations = try c.decodeIfPresent(Int.self, forKey: .refInvalidations) ?? 0
     bytesSent = try c.decodeIfPresent(Int64.self, forKey: .bytesSent) ?? 0
     clientUuid = try c.decodeIfPresent(String.self, forKey: .clientUuid) ?? ""
     connectionPath = try c.decodeIfPresent(String.self, forKey: .connectionPath) ?? ""
@@ -137,7 +141,7 @@ public struct ActiveSession: Decodable, Equatable, Sendable, Identifiable {
   enum CodingKeys: String, CodingKey {
     case uuid, clientName, appName, width, height, targetFps, codec, hdr, yuv444, uptimeSeconds
     case actualFps, actualBitrateKbps, encoderBitrateKbps, requestedBitrateKbps, encodeLatencyMs
-    case frameIntervalJitterMs, clientReportedLosses, idrRequests, bytesSent
+    case frameIntervalJitterMs, clientReportedLosses, idrRequests, refInvalidations, bytesSent
     case clientUuid, connectionPath, layout, displayScale, clientAddress, micActive
   }
 }
@@ -152,14 +156,20 @@ public struct SessionSample: Decodable, Equatable, Sendable, Identifiable {
   public var videoDropped: Int
   public var clientReportedLosses: Int
   public var idrRequests: Int
+  /// Lost frames the device worked around without asking for a whole new picture.
+  public var refInvalidations: Int
   public var hostCpuPercent: Double
   public var hostGpuPercent: Double
 
   public var id: TimeInterval { timestamp.timeIntervalSince1970 }
 
+  /// How often the picture was interrupted since the stream began. A lost frame is both reported
+  /// and asked about, but a device can't report one it got no packet of, so the larger number counts.
+  public var interruptions: Int { max(clientReportedLosses, idrRequests + refInvalidations) }
+
   public init(timestamp: Date, actualFps: Double, actualBitrateKbps: Double, encodeLatencyMs: Double = 0,
               frameIntervalJitterMs: Double = 0, videoDropped: Int = 0, clientReportedLosses: Int = 0,
-              idrRequests: Int = 0, hostCpuPercent: Double = -1, hostGpuPercent: Double = -1) {
+              idrRequests: Int = 0, refInvalidations: Int = 0, hostCpuPercent: Double = -1, hostGpuPercent: Double = -1) {
     self.timestamp = timestamp
     self.actualFps = actualFps
     self.actualBitrateKbps = actualBitrateKbps
@@ -168,6 +178,7 @@ public struct SessionSample: Decodable, Equatable, Sendable, Identifiable {
     self.videoDropped = videoDropped
     self.clientReportedLosses = clientReportedLosses
     self.idrRequests = idrRequests
+    self.refInvalidations = refInvalidations
     self.hostCpuPercent = hostCpuPercent
     self.hostGpuPercent = hostGpuPercent
   }
@@ -183,13 +194,14 @@ public struct SessionSample: Decodable, Equatable, Sendable, Identifiable {
     videoDropped = try c.decodeIfPresent(Int.self, forKey: .videoDropped) ?? 0
     clientReportedLosses = try c.decodeIfPresent(Int.self, forKey: .clientReportedLosses) ?? 0
     idrRequests = try c.decodeIfPresent(Int.self, forKey: .idrRequests) ?? 0
+    refInvalidations = try c.decodeIfPresent(Int.self, forKey: .refInvalidations) ?? 0
     hostCpuPercent = try c.decodeIfPresent(Double.self, forKey: .hostCpuPercent) ?? -1
     hostGpuPercent = try c.decodeIfPresent(Double.self, forKey: .hostGpuPercent) ?? -1
   }
 
   enum CodingKeys: String, CodingKey {
     case timestampUnix, actualFps, actualBitrateKbps, encodeLatencyMs
-    case frameIntervalJitterMs, videoDropped, clientReportedLosses, idrRequests
+    case frameIntervalJitterMs, videoDropped, clientReportedLosses, idrRequests, refInvalidations
     case hostCpuPercent, hostGpuPercent
   }
 }
@@ -570,13 +582,30 @@ public struct DisplayTopologyNode: Decodable, Equatable, Sendable, Identifiable 
   public var kind: String
   public var active: Bool
   public var primary: Bool
+  /// The mode it is in, in pixels. The service keeps reporting a physical display's after turning
+  /// it off for a stream.
+  public var mode: Mode?
 
-  public init(id: String, label: String, kind: String = "physical", active: Bool = true, primary: Bool = false) {
+  public struct Mode: Decodable, Equatable, Sendable {
+    public var width: Int
+    public var height: Int
+    public var refreshHz: Int
+
+    public init(width: Int, height: Int, refreshHz: Int) {
+      self.width = width
+      self.height = height
+      self.refreshHz = refreshHz
+    }
+  }
+
+  public init(id: String, label: String, kind: String = "physical", active: Bool = true, primary: Bool = false,
+              mode: Mode? = nil) {
     self.id = id
     self.label = label
     self.kind = kind
     self.active = active
     self.primary = primary
+    self.mode = mode
   }
 
   public init(from decoder: any Decoder) throws {
@@ -586,10 +615,11 @@ public struct DisplayTopologyNode: Decodable, Equatable, Sendable, Identifiable 
     kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "physical"
     active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? true
     primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+    mode = try? c.decodeIfPresent(Mode.self, forKey: .mode)
   }
 
   enum CodingKeys: String, CodingKey {
-    case id, label, kind, active, primary
+    case id, label, kind, active, primary, mode
   }
 }
 
@@ -629,6 +659,12 @@ public struct ClientDisplayLayoutSnapshot: Decodable, Equatable, Sendable {
   public init(nodes: [DisplayTopologyNode] = [], layout: DisplayLayoutDocument = DisplayLayoutDocument()) {
     self.nodes = nodes
     self.layout = layout
+  }
+
+  /// This Mac's own displays, the main one first.
+  public var physicalNodes: [DisplayTopologyNode] {
+    let physical = nodes.filter { $0.kind == "physical" }
+    return physical.filter(\.primary) + physical.filter { !$0.primary }
   }
 
   /// The primary physical display on this Mac (fallback to first active physical display).
@@ -1310,6 +1346,8 @@ public struct ServiceConfig: Equatable, Sendable {
   public var enableController: Bool
   /// Commands run before and after every app (`global_prep_cmd`).
   public var globalPrepCmds: [AppPrepCommand]
+  /// Whether devices show apps in the service's order. They sort by name otherwise.
+  public var keepsAppOrder: Bool
   /// Days an ended stream stays in the history, or 0 to keep all (`session_history_ttl_days`).
   public var historyDays: Int
 
@@ -1332,7 +1370,7 @@ public struct ServiceConfig: Equatable, Sendable {
               externalIP: String? = nil,
               highResolutionScrolling: Bool = true, enableMouse: Bool = true,
               enableKeyboard: Bool = true, enableController: Bool = true,
-              globalPrepCmds: [AppPrepCommand] = [], historyDays: Int = 0) {
+              globalPrepCmds: [AppPrepCommand] = [], keepsAppOrder: Bool = false, historyDays: Int = 0) {
     self.hostName = hostName
     self.usbWiredStreaming = usbWiredStreaming
     self.streamMicrophone = streamMicrophone
@@ -1370,6 +1408,7 @@ public struct ServiceConfig: Equatable, Sendable {
     self.enableKeyboard = enableKeyboard
     self.enableController = enableController
     self.globalPrepCmds = globalPrepCmds
+    self.keepsAppOrder = keepsAppOrder
     self.historyDays = historyDays
   }
 
@@ -1427,6 +1466,7 @@ public struct ServiceConfig: Equatable, Sendable {
     enableKeyboard = string(Key.keyboard).map(Self.isTrue) ?? true
     enableController = string(Key.controller).map(Self.isTrue) ?? true
     globalPrepCmds = AppPrepCommand.decodeList(string(Key.globalPrepCmds))
+    keepsAppOrder = string(Key.keepsAppOrder).map(Self.isTrue) ?? false
     historyDays = max(int(Key.historyDays) ?? 0, 0)
   }
 
@@ -1483,6 +1523,7 @@ public struct ServiceConfig: Equatable, Sendable {
     public static let keyboard = "keyboard"
     public static let controller = "controller"
     public static let globalPrepCmds = "global_prep_cmd"
+    public static let keepsAppOrder = "legacy_ordering"
     public static let historyDays = "session_history_ttl_days"
   }
 
@@ -1533,8 +1574,10 @@ struct SessionList<Session: Decodable>: Decodable {
   var sessions: [Session]
 }
 
-struct ClientList: Decodable {
-  var namedCerts: [PairedClient]
+public struct ClientList: Decodable, Sendable {
+  public var namedCerts: [PairedClient]
+  /// Whether all devices have the same options, or nil for a service that can't share them.
+  public var sharedOptions: Bool?
 }
 
 struct AppList: Decodable {
@@ -1577,7 +1620,21 @@ extension APIClient {
 
   /// The paired devices.
   public func pairedClients() async throws -> [PairedClient] {
-    try await get("api/clients/list", as: ClientList.self).namedCerts
+    try await clientList().namedCerts
+  }
+
+  /// The paired devices, and whether they share their options.
+  public func clientList() async throws -> ClientList {
+    try await get("api/clients/list")
+  }
+
+  /// Give every paired device the options of one, or let each have its own again.
+  public func setSharedClientOptions(_ shared: Bool, from clientUUID: String) async throws -> Bool {
+    let data = try await post("api/clients/shared-options", json: ["shared": shared, "uuid": clientUUID])
+    guard let resp = try? JSONDecoder().decode(StatusResponse.self, from: data) else {
+      throw APIError.malformed
+    }
+    return resp.status
   }
 
   /// Configured apps in `apps.json`.

@@ -68,6 +68,7 @@ namespace confighttp {
   // Callers that perform a read-modify-write transaction should hold this
   // recursive mutex from the initial read through refresh.
   std::recursive_mutex &apps_file_mutex();
-  bool refresh_client_apps_cache(nlohmann::json &file_tree, bool sort_by_name = true);
+  // Keeps the order of the entries: the user arranges them with /api/apps/reorder.
+  bool refresh_client_apps_cache(const nlohmann::json &file_tree);
 
 }  // namespace confighttp

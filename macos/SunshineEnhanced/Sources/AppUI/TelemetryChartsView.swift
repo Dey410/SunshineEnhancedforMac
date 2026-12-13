@@ -20,7 +20,8 @@ struct TelemetryChartsView: View {
       encodeLatencyMs: stream.encodeLatencyMs,
       frameIntervalJitterMs: stream.frameIntervalJitterMs,
       clientReportedLosses: stream.clientReportedLosses,
-      idrRequests: stream.idrRequests
+      idrRequests: stream.idrRequests,
+      refInvalidations: stream.refInvalidations
     )]
   }
 

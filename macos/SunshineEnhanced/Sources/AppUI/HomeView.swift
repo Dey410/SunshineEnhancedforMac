@@ -8,15 +8,6 @@ extension MacOSPermissions {
   }
 }
 
-enum StreamHealth {
-  static func recentLosses(in samples: [SessionSample]) -> Int {
-    guard let last = samples.last,
-          let baseline = samples.first(where: { last.timestamp.timeIntervalSince($0.timestamp) <= 10 })
-    else { return 0 }
-    return max(0, last.clientReportedLosses - baseline.clientReportedLosses)
-  }
-}
-
 /// Home: this Mac and its state, what keeps it from streaming, the displays with the devices or
 /// the stream on them, the switches for what changes between streams, and the latest stream.
 public struct HomeView: View {

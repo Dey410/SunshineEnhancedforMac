@@ -103,31 +103,49 @@ import Testing
     stub.set("/api/session/status", #"{"status":true,"activeSessions":0,"appRunning":false,"paused":false}"#)
     stub.set("/api/clients/list", #"{"named_certs":[]}"#)
     stub.set("/api/apps", #"{"apps":[]}"#)
+    // A refresh that meets another one is done again after it, so wait for what it brings.
     await model.refresh(full: true)
+    #expect(await eventually { !DoctorSummary.desktopAppPresent(in: model) })
     #expect(model.appsLoaded)
-    #expect(!DoctorSummary.desktopAppPresent(in: model))
     #expect(DoctorSummary.totalProblems(for: model) == 1)
     stub.set("/api/macos/permissions", #"{"screen_recording":"denied","accessibility":"denied","system_audio":"system_managed","local_network":"denied"}"#)
     await model.refresh(full: true)
-    #expect(model.permissions.hasActionableIssue)
+    #expect(await eventually { model.permissions.hasActionableIssue })
     try render(HomeView(model: model), width: 820, height: 560, name: "compact-denied")
     try render(DiagnosticsView(model: model), width: 920, height: 720, name: "doctor-issues")
     stub.set("/api/apps", status: 503, "{}")
     await model.refresh(full: true)
-    #expect(!model.appsLoaded)
+    #expect(await eventually { !model.appsLoaded })
     #expect(!DoctorSummary.complete(model))
     model.apply(.stopped)
     #expect(!model.hostLoaded && !model.logsLoaded)
   }
 
-  @Test func cumulativeLossesStopWarningWhenStable() {
-    func point(_ seconds: Double, _ losses: Int) -> SessionSample {
-      SessionSample(timestamp: Date(timeIntervalSince1970: seconds), actualFps: 120,
-                    actualBitrateKbps: 48000, clientReportedLosses: losses)
+  @Test func anUnstableConnectionShowsWhereItMatters() async throws {
+    let stub = ServiceStub.typical()
+    let now = Int(Date().timeIntervalSince1970)
+    let rows = (0..<12).map { #"{"timestamp_unix":\#(now - 24 + $0 * 2),"actual_fps":119,"actual_bitrate_kbps":9000,"idr_requests":\#($0 * 4)}"# }
+    stub.set("/api/history/sessions/active", """
+      {"sessions":[{"uuid":"lossy","client_name":"iPad","app_name":"Desktop","width":2420,"height":1668,"target_fps":120,
+      "codec":"HEVC","uptime_seconds":300,"actual_fps":119,"actual_bitrate_kbps":9000,"connection_path":"neighbor",
+      "client_address":"::ffff:192.168.1.30","layout":"extended","idr_requests":48,"ref_invalidations":0}]}
+      """)
+    stub.set("/api/history/sessions/lossy", #"{"status":true,"uuid":"lossy","samples":[\#(rows.joined(separator: ","))]}"#)
+    let model = await supervised(stub)
+    await model.refreshLogs()
+    let stream = try #require(model.streams.first { $0.uuid == "lossy" })
+    #expect(model.health(of: stream).isUnstable && model.health(of: stream).total == 48)
+    #expect(DoctorSummary.unstableStream(in: model)?.uuid == "lossy")
+    let problems = DoctorSummary.totalProblems(for: model)
+    #expect(problems == 1)
+
+    let check = LinkCheck(date: Date(), streamID: "lossy", router: PingResult(sent: 60, roundTrips: Array(repeating: 1, count: 60)),
+                          device: PingResult(sent: 60, roundTrips: Array(repeating: 4, count: 54)))
+    for width in [820.0, 1000, 1500] {
+      try render(DoctorView(model: model, linkCheck: check) { _ in }, width: width, height: 620, name: "doctor-unstable-\(Int(width))")
     }
-    #expect(StreamHealth.recentLosses(in: [point(0, 0), point(2, 4), point(12, 4)]) == 0)
-    #expect(StreamHealth.recentLosses(in: [point(0, 0), point(2, 4), point(12, 7)]) == 3)
-    #expect(StreamHealth.recentLosses(in: [point(0, 4), point(2, 0)]) == 0)
+    try render(HomeView(model: model), width: 820, height: 560, name: "home-unstable")
+    try render(MenuBarPanel(model: model, opener: WindowOpener()), width: 336, height: 480, name: "panel-unstable")
   }
 
   @Test func twoStreams() async throws {
@@ -251,6 +269,16 @@ import Testing
     try render(DevicesView(model: model), width: 920, height: 740, name: "devices-connected")
     model.selectedDeviceID = "u2"
     try render(DevicesView(model: model), width: 920, height: 740, name: "devices-view-only")
+    try render(DevicesView(model: model), width: 820, height: 560, name: "devices-compact")
+    stub.set("/api/clients/list", """
+      {"shared_options":true,"named_certs":[
+        {"name":"iPad Pro 11\\"","uuid":"u1","connected":true,"perm":119480064,"virtual_display_layout":"extended"},
+        {"name":"Guest iPad","uuid":"u2","enabled":false,"perm":119480064,"virtual_display_layout":"extended"}
+      ]}
+      """)
+    await model.refresh(full: true)
+    #expect(await eventually { model.sharesClientOptions == true })
+    try render(DevicesView(model: model), width: 1200, height: 740, name: "devices-shared")
     try render(PairingSheet(model: model), width: 400, height: 340, name: "pairing-sheet")
     if let firstRecent = model.recent.first {
       let detail = await model.loadSessionDetail(uuid: firstRecent.uuid)
@@ -355,6 +383,7 @@ import Testing
     await model.refreshLogs()
 
     try render(AppsView(model: model), width: 920, height: 640, name: "apps-library")
+    try render(AppsView(model: model), width: 820, height: 560, name: "apps-compact")
     try render(DisplaysView(model: model), width: 1024, height: 680, name: "displays")
     try render(HomeView(model: model), width: 1024, height: 720, name: "dashboard")
 
@@ -428,7 +457,7 @@ import Testing
     let model = await supervised(stub, drivers: drivers)
     await model.refreshLogs()
 
-    // DoctorSummary unifies sidebar badge and DoctorPane problem count.
+    // DoctorSummary unifies sidebar badge and DoctorView problem count.
     #expect(DoctorSummary.deniedPermissionsCount(in: model) == 2)
     #expect(DoctorSummary.totalProblems(for: model) == 2)
 
@@ -436,6 +465,13 @@ import Testing
       index: nil,
       app: AppEntry(name: "Sample", detached: ["open -a Safari"], prepCmds: [AppPrepCommand(doCmd: "echo pre", undoCmd: "echo post")])
     )
+    let screens = [
+      TestScreen(id: 1, name: "Studio Display", visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1080)),
+      TestScreen(id: 9, name: "SunshineEnhanced", isDevice: true, visibleFrame: CGRect(x: -1210, y: 0, width: 1210, height: 834)),
+    ]
+    let tests = TestWindows(screens: { screens }, show: { _ in })
+    tests.refreshScreens()
+    try render(ToolboxView(model: model, windows: tests), width: 820, height: 508, name: "tools-toolbox")
     try render(TouchPencilTestWindow(), width: 560, height: 420, name: "touch-pencil-window")
     try render(LatencyClockWindow(), width: 560, height: 290, name: "latency-clock-window")
     try render(FramePacingTestWindow(), width: 560, height: 280, name: "frame-pacing-window")

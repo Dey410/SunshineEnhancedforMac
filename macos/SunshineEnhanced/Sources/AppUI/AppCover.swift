@@ -69,17 +69,21 @@ enum AppCover {
 
   /// A picture the user picked, as PNG and no larger than devices need.
   static func png(fromImageAt url: URL) -> Data? {
+    CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { scaled($0, maxPixels: maxPixels) }.flatMap(encode)
+  }
+
+  /// A cover scaled down for a list. Covers can be many times larger than they are shown.
+  nonisolated static func thumbnail(of data: Data, maxPixels: Int) -> CGImage? {
+    CGImageSourceCreateWithData(data as CFData, nil).flatMap { scaled($0, maxPixels: maxPixels) }
+  }
+
+  private nonisolated static func scaled(_ source: CGImageSource, maxPixels: Int) -> CGImage? {
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceThumbnailMaxPixelSize: maxPixels,
     ]
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-    else {
-      return nil
-    }
-    return encode(image)
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
   }
 
   private static func encode(_ image: CGImage) -> Data? {

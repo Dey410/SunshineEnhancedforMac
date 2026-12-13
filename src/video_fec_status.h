@@ -14,6 +14,7 @@
 #include <iterator>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace stream::pacing {
@@ -148,7 +149,7 @@ namespace stream::pacing {
         return frame.index == status->frame;
       });
       if (entry == frames_.end()) {
-        frames_.push_back({status->frame, 0, status->blocks});
+        frames_.push_back({status->frame, 0, status->blocks, false});
         entry = std::prev(frames_.end());
       }
       if (entry->block_count != status->blocks) {
@@ -165,12 +166,21 @@ namespace stream::pacing {
       // These best-effort reports infer recovery, not a successful decode.
       const std::uint32_t received = std::uint32_t(status->received_data) + status->received_parity;
       if (received < status->data) {
+        if (!std::exchange(entry->lost, true)) {
+          ++lost_frames_;
+        }
         return fec_report_t {status->frame, fec_block_t::unrecoverable_block()};
       }
       if (status->received_data < status->data) {
         return fec_report_t {status->frame, fec_block_t::recovered_block(std::uint16_t(status->data - status->received_data), status->data)};
       }
       return fec_report_t {status->frame, fec_block_t::clean_block()};
+    }
+
+    /// Frames the client couldn't rebuild, each counted once. A frame none of whose packets
+    /// arrived is missing here: clients report only blocks they received a part of.
+    std::uint64_t lost_frames() const {
+      return lost_frames_;
     }
 
     std::uint64_t reports() const {
@@ -190,9 +200,11 @@ namespace stream::pacing {
       std::uint32_t index;
       std::uint8_t blocks;  ///< Bitmask of block indexes already reported.
       std::uint8_t block_count;
+      bool lost;  ///< Whether one of its blocks was already counted as unrecoverable.
     };
 
     std::vector<frame_t> frames_;
+    std::uint64_t lost_frames_ {};
     std::uint64_t reports_ {};
     std::uint64_t invalid_reports_ {};
     std::uint64_t duplicate_reports_ {};

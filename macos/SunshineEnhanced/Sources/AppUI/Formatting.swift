@@ -93,6 +93,9 @@ public enum Formatting {
   /// SF Symbol matching a paired device or client name (defaults to `ipad.landscape`).
   public static func deviceSymbol(for name: String) -> String {
     let lower = name.lowercased()
+    if lower.contains("ipad") {
+      return "ipad.landscape"
+    }
     if lower.contains("iphone") || lower.contains("pixel") || lower.contains("galaxy") || lower.contains("android") || lower.contains("phone") {
       return "iphone"
     }
@@ -164,6 +167,37 @@ public enum Formatting {
     formatter.timeZone = calendar.timeZone
     formatter.dateTemplate = "jmm"
     return formatter.string(from: start, to: end)
+  }
+
+  /// A UI scale setting.
+  static func scale(_ percent: Int) -> String {
+    percent < 0 ? String(localized: "Auto") : "\(max(percent, 100))%"
+  }
+
+  /// A resolution and refresh rate, such as 2560 × 1440 · 60 Hz.
+  static func mode(width: Int, height: Int, refresh: Double) -> String {
+    let rate = refresh.formatted(.number.precision(.fractionLength(0...2)).grouping(.never))
+    return "\(width) × \(height) · \(rate) Hz"
+  }
+
+  /// The video formats the service may use (`hevc_mode`).
+  static func encoding(hevcMode: Int) -> String {
+    switch hevcMode {
+    case 1: "H.264"
+    case 2: "HEVC SDR"
+    case 3: "HEVC Main10 HDR"
+    default: String(localized: "Auto (incl. HDR)")
+    }
+  }
+
+  /// What a desktop layout does to the displays.
+  static func layoutDetail(_ raw: String?) -> String? {
+    switch raw {
+    case "automatic": String(localized: "Uses Extend over USB or Home Wi-Fi, and Replace Main when connecting remotely.")
+    case "extended": String(localized: "Adds the iPad beside your Mac display so you can drag windows across.")
+    case "exclusive": String(localized: "Turns off physical displays and moves the menu bar and Dock onto the iPad.")
+    default: nil
+    }
   }
 
   /// What a stream showed: how a desktop was laid out, or the app's name.

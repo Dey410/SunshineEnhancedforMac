@@ -70,6 +70,7 @@
 #include "platform/common.h"
 #include "state_storage.h"
 #include "paired_state_policy.h"
+#include "shared_client_options.h"
 #include "state_storage_policy.h"
 #include "update.h"
 #include "update_notification_state.h"
@@ -423,6 +424,7 @@ namespace nvhttp {
   struct client_t {
     std::vector<p_named_cert_t> named_devices;
     std::string remote_display_layout_json {R"({"version":1,"placements":{}})"};
+    bool shared_options = false;  // Every device has the same options (shared_client_options.h).
   };
 
   struct pair_session_t;
@@ -524,6 +526,7 @@ namespace nvhttp {
         }
       }
       snapshot.remote_display_layout_json = client_root.remote_display_layout_json;
+      snapshot.shared_options = client_root.shared_options;
       return snapshot;
     }
 
@@ -637,6 +640,7 @@ namespace nvhttp {
 
       root["root"]["uniqueid"] = http::unique_id;
       root["root"]["remote_display_layout"] = client.remote_display_layout_json;
+      root["root"]["shared_client_options"] = client.shared_options;
       const auto notifications = update::notification::snapshot(update::state);
       if (share_state_file) {
         update::notification::write_root(root["root"], notifications);
@@ -785,6 +789,7 @@ namespace nvhttp {
           const auto &root = tree["root"];
           client_t client;
           client.remote_display_layout_json = root.value("remote_display_layout", client.remote_display_layout_json);
+          client.shared_options = util::get_non_string_json_value<bool>(root, "shared_client_options", false);
 
           if (root.contains("devices")) {
             for (auto &device_node : root["devices"]) {
@@ -975,13 +980,15 @@ namespace nvhttp {
         // A verified re-pair restores a disabled client's default access while
         // retaining its stable UUID, commands and display preferences.
         if ((*existing)->perm == PERM::_no || !(*existing)->enabled) {
-          const auto previous_permissions = (*existing)->perm;
-          const auto previously_enabled = (*existing)->enabled;
-          if ((*existing)->perm == PERM::_no) (*existing)->perm = PERM::_default;
+          const auto previous = **existing;
+          if ((*existing)->perm == PERM::_no) {
+            const auto source = client_root.shared_options ? shared_options::source(client_root.named_devices) : nullptr;
+            (*existing)->perm = PERM::_default;
+            if (source) shared_options::copy(*source, **existing);
+          }
           (*existing)->enabled = true;
           if (!transient && !save_state_snapshot_locked(client_root)) {
-            (*existing)->perm = previous_permissions;
-            (*existing)->enabled = previously_enabled;
+            **existing = previous;
             return false;
           }
         }
@@ -989,6 +996,9 @@ namespace nvhttp {
         return true;
       }
       if (client_root.named_devices.size() >= pairing_policy::max_paired_clients) return false;
+      if (client_root.shared_options) {
+        if (const auto source = shared_options::source(client_root.named_devices)) shared_options::copy(*source, *named_cert_p);
+      }
       client_root.named_devices.push_back(named_cert_p);
       std::vector<std::string> identities;
       std::vector<pairing_policy::paired_client_record_view_t> records;
@@ -5368,6 +5378,71 @@ namespace nvhttp {
       if (!effective || (previous->perm & effective) != previous->perm) revoke_paired_client_access(uuid);
     }
     return updated && persisted;
+  }
+
+  bool client_options_shared() {
+    std::lock_guard<std::mutex> lock(client_mutex);
+    return client_root.shared_options;
+  }
+
+  bool set_client_options_shared(const bool shared, const std::string_view uuid) {
+    host_stream_control::activity_guard_t activity;
+    if (!activity) return false;
+    const bool transient = config::sunshine.flags[config::flag::FRESH_STATE];
+    if (!transient && !authorization_state_ready.load(std::memory_order_acquire)) return false;
+    if (!transient) statefile::migrate_recent_state_keys();
+
+    struct change_t {
+      p_named_cert_t device;
+      crypto::named_cert_t previous;
+    };
+    struct access_t {
+      std::string uuid;
+      std::string name;
+      PERM before;
+      PERM after;
+    };
+    std::vector<access_t> access;
+    bool persisted = true;
+    {
+      std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
+      std::lock_guard<std::mutex> lock(client_mutex);
+      auto &devices = client_root.named_devices;
+      std::vector<change_t> changes;
+      if (shared) {
+        const auto source = std::find_if(devices.begin(), devices.end(), [&](const auto &device) {
+          return device->uuid == uuid;
+        });
+        if (source == devices.end()) return false;
+        for (const auto &device : devices) {
+          auto previous = *device;
+          if (device != *source && shared_options::copy(**source, *device)) changes.push_back({device, std::move(previous)});
+        }
+      }
+      const bool previously_shared = std::exchange(client_root.shared_options, shared);
+      if (changes.empty() && previously_shared == shared) return true;
+
+      persisted = transient || save_state_snapshot_locked(client_root);
+      if (!persisted) {
+        // As for a single device: never keep a grant that wasn't saved, but do keep revocations.
+        client_root.shared_options = previously_shared;
+        for (auto &[device, previous] : changes) {
+          const auto permissions = previous.perm & device->perm;
+          const bool sleep = previous.allow_sleep && device->allow_sleep;
+          *device = previous;
+          device->perm = permissions;
+          device->allow_sleep = sleep;
+        }
+      }
+      for (const auto &[device, previous] : changes) {
+        if (device->perm != previous.perm) access.push_back({device->uuid, device->name, previous.perm, device->perm});
+      }
+    }
+    for (const auto &[device_uuid, name, before, after] : access) {
+      find_and_udpate_session_info(device_uuid, name, after);
+      if (!after || (before & after) != before) revoke_paired_client_access(device_uuid);
+    }
+    return persisted;
   }
 
   bool unpair_client(const std::string_view uuid) {

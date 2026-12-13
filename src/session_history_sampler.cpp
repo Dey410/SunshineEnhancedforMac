@@ -380,6 +380,7 @@ namespace session_history::sampler {
       as.bytes_sent = info.bytes_sent;
       as.client_reported_losses = info.client_reported_losses;
       as.idr_requests = info.idr_requests;
+      as.ref_invalidations = info.invalidate_ref_count;
 
       {
         std::lock_guard lk {g_aggregators_mutex};

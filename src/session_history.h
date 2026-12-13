@@ -176,6 +176,7 @@ namespace session_history {
     std::uint64_t bytes_sent = 0;
     std::int64_t client_reported_losses = 0;
     std::uint32_t idr_requests = 0;
+    std::uint32_t ref_invalidations = 0;
   };
 
   // ── Lifecycle ──────────────────────────────────────────────────────

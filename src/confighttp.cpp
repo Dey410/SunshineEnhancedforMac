@@ -85,23 +85,6 @@ namespace pt = boost::property_tree;
 
 namespace confighttp {
 
-  // Helper: sort apps by their 'name' field, if present
-  static void sort_apps_by_name(nlohmann::json &file_tree) {
-    try {
-      if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-        return;
-      }
-      auto &apps_node = file_tree["apps"];
-      std::sort(apps_node.begin(), apps_node.end(), [](const nlohmann::json &a, const nlohmann::json &b) {
-        try {
-          return a.at("name").get<std::string>() < b.at("name").get<std::string>();
-        } catch (...) {
-          return false;
-        }
-      });
-    } catch (...) {}
-  }
-
   std::optional<size_t> find_app_index_by_uuid(const nlohmann::json &apps_node, const std::string &uuid, bool include_marked_profiles = true) {
     if (uuid.empty() || !apps_node.is_array()) {
       return std::nullopt;
@@ -162,25 +145,20 @@ namespace confighttp {
     return mutex;
   }
 
-  bool refresh_client_apps_cache(nlohmann::json &file_tree, bool sort_by_name) {
+  bool refresh_client_apps_cache(const nlohmann::json &file_tree) {
     std::lock_guard lock {apps_file_mutex()};
     // Validate the exact normalized output against the original file order.
     // Provider sync must not newly invalidate a retained Monitor profile.
     if (file_tree.contains("apps") && file_tree["apps"].is_array() &&
         std::any_of(file_tree["apps"].begin(), file_tree["apps"].end(), remote_session::marked_monitor_profile)) {
-      auto published = file_tree;
-      if (sort_by_name) sort_apps_by_name(published);
       const auto previous_file = file_handler::read_file(config::stream.file_apps.c_str());
       const auto previous = nlohmann::json::parse(previous_file);
-      if (const auto error = proc::monitor_profile_changes_error(previous, published, previous_file); !error.empty()) {
+      if (const auto error = proc::monitor_profile_changes_error(previous, file_tree, previous_file); !error.empty()) {
         BOOST_LOG(warning) << "refresh_client_apps_cache: " << error;
         throw std::invalid_argument(std::string {error});
       }
     }
     try {
-      if (sort_by_name) {
-        sort_apps_by_name(file_tree);
-      }
       file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
       proc::refresh(config::stream.file_apps, false);
       return true;
@@ -411,7 +389,7 @@ namespace confighttp {
           continue;
         }
 
-        if (key == "dd_virtual_display_scale" || key == "enable_discovery") {
+        if (key == "dd_virtual_display_scale" || key == "enable_discovery" || key == "legacy_ordering") {
           continue;
         }
 
@@ -727,6 +705,7 @@ namespace confighttp {
     output["bytes_sent"] = session.bytes_sent;
     output["client_reported_losses"] = session.client_reported_losses;
     output["idr_requests"] = session.idr_requests;
+    output["ref_invalidations"] = session.ref_invalidations;
     return output;
   }
 
@@ -1848,6 +1827,7 @@ namespace confighttp {
     nlohmann::json named_certs = nvhttp::get_all_clients();
     nlohmann::json output_tree;
     output_tree["named_certs"] = named_certs;
+    output_tree["shared_options"] = nvhttp::client_options_shared();
     output_tree["status"] = true;
     output_tree["platform"] = SUNSHINE_PLATFORM;
     // The list changes immediately after pair/unpair. Avoid serving an old empty
@@ -2033,6 +2013,7 @@ namespace confighttp {
           output_tree["enabled_updated"] = nvhttp::set_client_enabled(uuid, input_tree["enabled"].get<bool>());
           updated = output_tree["enabled_updated"].get<bool>() && updated;
         }
+        if (updated && nvhttp::client_options_shared()) updated = nvhttp::set_client_options_shared(true, uuid);
         output_tree["status"] = updated;
         send_response(response, output_tree);
         return;
@@ -2118,10 +2099,11 @@ namespace confighttp {
         )
                   && updated;
       }
+      const bool shared = nvhttp::client_options_shared();
       if (updated && live_macos_client_scale.has_value()) {
         const auto active_sessions = stream::get_all_session_info();
         const bool is_streaming = std::any_of(active_sessions.begin(), active_sessions.end(), [&](const auto &info) {
-          return info.client_uuid == uuid;
+          return shared || info.client_uuid == uuid;
         });
         if (is_streaming) {
           platf::macos_virtual_display::apply_scale_percent(*live_macos_client_scale);
@@ -2135,10 +2117,50 @@ namespace confighttp {
         output_tree["enabled_updated"] = nvhttp::set_client_enabled(uuid, input_tree["enabled"].get<bool>());
         updated = output_tree["enabled_updated"].get<bool>() && updated;
       }
+      if (updated && shared) updated = nvhttp::set_client_options_shared(true, uuid);
       output_tree["status"] = updated;
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "Update Client: "sv << e.what();
+      bad_request(response, request, e.what());
+    }
+  }
+
+  /**
+   * @brief Give all paired devices the options of one, or let each have its own again.
+   *
+   * @api_examples{/api/clients/shared-options| POST| {"shared":true,"uuid":"<uuid>"}}
+   */
+  void setSharedClientOptions(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const auto input_tree = nlohmann::json::parse(ss.str());
+      const bool shared = input_tree.at("shared").get<bool>();
+      const std::string uuid = input_tree.value("uuid", "");
+      const bool saved = nvhttp::set_client_options_shared(shared, uuid);
+      if (saved && shared && !stream::get_all_session_info().empty()) {
+        // As when a single device's scale changes: the running stream follows at once.
+        const auto overrides = nvhttp::get_client_config_overrides(uuid);
+        int scale = config::video.dd.virtual_display_scale_percent;
+        if (const auto it = overrides.find("dd_virtual_display_scale"); it != overrides.end()) {
+          try {
+            scale = std::stoi(it->second);
+          } catch (...) {}
+        }
+        platf::macos_virtual_display::apply_scale_percent(scale);
+      }
+      nlohmann::json output_tree;
+      output_tree["status"] = saved;
+      send_response(response, output_tree);
+    } catch (std::exception &e) {
+      BOOST_LOG(warning) << "Shared client options: "sv << e.what();
       bad_request(response, request, e.what());
     }
   }
@@ -3735,6 +3757,7 @@ namespace confighttp {
     register_blocking_api_route("^/api/clients/display-layout$", "PUT", putClientDisplayLayout);
     register_api_route("^/api/clients/hdr-profiles$", "GET", getHdrProfiles);
     register_api_route("^/api/clients/update$", "POST", updateClient);
+    register_api_route("^/api/clients/shared-options$", "POST", setSharedClientOptions);
     register_api_route("^/api/clients/unpair$", "POST", unpair);
     register_api_route("^/api/clients/disconnect$", "POST", disconnectClient);
     register_api_route("^/api/apps/close$", "POST", closeApp);

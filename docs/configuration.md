@@ -2536,7 +2536,7 @@ Keeps the selected audio sink as the system default while streaming.
 
 ### legacy_ordering
 
-Enables legacy application ordering for clients and integrations that require it.
+Shows applications on devices in the order of the apps file. VoidLink and Moonlight sort by name, so the service puts invisible characters before each name that sort in that order. The Mac app turns this on when applications are rearranged.
 
 ### limit_framerate
 

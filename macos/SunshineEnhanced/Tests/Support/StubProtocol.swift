@@ -5,11 +5,16 @@ import HostKit
 public final class StubProtocol: URLProtocol, @unchecked Sendable {
   public struct Reply: Sendable {
     public var status: Int
-    public var body: String
+    public var data: Data
 
     public init(status: Int = 200, body: String) {
+      self.init(status: status, data: Data(body.utf8))
+    }
+
+    /// A reply that isn't text, such as a picture.
+    public init(status: Int = 200, data: Data) {
       self.status = status
-      self.body = body
+      self.data = data
     }
   }
 
@@ -38,7 +43,7 @@ public final class StubProtocol: URLProtocol, @unchecked Sendable {
     let reply = handler(request, Self.body(of: request))
     let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
+    client?.urlProtocol(self, didLoad: reply.data)
     client?.urlProtocolDidFinishLoading(self)
   }
 

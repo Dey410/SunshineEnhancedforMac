@@ -108,18 +108,11 @@ struct IdleConsole: View {
 
   private var scaleText: String {
     guard let cfg = model.config else { return "–" }
-    let scale = client?.virtualDisplayScaleOverride ?? cfg.virtualDisplayScale
-    return scale < 0 ? String(localized: "Auto") : "\(max(scale, 100))%"
+    return Formatting.scale(client?.virtualDisplayScaleOverride ?? cfg.virtualDisplayScale)
   }
 
   private var encodingText: String {
-    switch model.config?.hevcMode {
-    case nil: "–"
-    case 1: "H.264"
-    case 2: "HEVC SDR"
-    case 3: "HEVC Main10 HDR"
-    default: String(localized: "Auto (incl. HDR)")
-    }
+    model.config.map { Formatting.encoding(hevcMode: $0.hevcMode) } ?? "–"
   }
 
   private var connectionsText: String {
@@ -391,9 +384,7 @@ struct StreamConsole: View {
   @Binding var selectedStreamID: String?
   @State private var disconnecting = false
 
-  private var recentLosses: Int {
-    StreamHealth.recentLosses(in: model.samples[stream.uuid] ?? [])
-  }
+  private var health: ConnectionHealth { model.health(of: stream) }
 
   private var mode: ArrangementDiagram.Mode {
     .of(layout: stream.layout, appName: stream.appName)
@@ -443,7 +434,7 @@ struct StreamConsole: View {
   }
 
   private var networkText: String {
-    if !stream.clientAddress.isEmpty { return stream.clientAddress }
+    if !stream.clientAddress.isEmpty { return LinkProbe.plain(stream.clientAddress) }
     return Formatting.connectionPath(stream.connectionPath) ?? "–"
   }
 
@@ -569,12 +560,20 @@ struct StreamConsole: View {
         Text("Host send jitter \(jitter)")
           .foregroundStyle(stream.frameIntervalJitterMs >= 6 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
       }
-      if recentLosses > 0 {
-        Label("\(recentLosses) new losses in 10s", systemImage: "exclamationmark.triangle.fill")
-          .foregroundStyle(.orange)
+      if health.isUnstable {
+        Button {
+          model.openDiagnostics(.doctor)
+        } label: {
+          Label(ConnectionHealth.title(path: stream.connectionPath), systemImage: "exclamationmark.triangle.fill")
+            .fontWeight(.medium)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.orange)
+        .help("Find out where the connection breaks")
       }
       Spacer(minLength: 4)
-      Text("Client losses · \(stream.clientReportedLosses) total").foregroundStyle(.secondary)
+      Text("Picture interruptions: \(health.recent) in the last minute, \(health.total) in all")
+        .foregroundStyle(.secondary)
     }
     .font(.caption)
     .monospacedDigit()

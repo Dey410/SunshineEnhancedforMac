@@ -131,6 +131,9 @@ import Testing
     let both = try #require(StreamVerdict(samples(10, slow: [1], losses: 3)).explanation(for: "failed"))
     #expect(both.split(separator: "\n").count == 2)
     #expect(StreamVerdict(samples(10)).explanation(for: "healthy") != nil)
+    // Over a longer stream, how often it happened says more than how many times.
+    let long = try #require(StreamVerdict(samples(901, losses: 60)).explanation(for: "degraded"))
+    #expect(long.contains("60") && long.contains("2.0"))
     // Samples that don't show a problem can't explain one.
     #expect(StreamVerdict(samples(10)).explanation(for: "degraded") == nil)
     #expect(StreamVerdict([]).explanation(for: "degraded") == nil)

@@ -71,6 +71,11 @@ namespace nvhttp::state_policy {
     for (const auto key : {"remote_display_layout", "last_notified_version"}) {
       if (root.contains(key) && !root[key].is_string()) return false;
     }
+    if (root.contains("shared_client_options")) {
+      auto &shared = root["shared_client_options"];
+      if (!boolean(shared)) return false;
+      if (!shared.is_boolean()) shared = shared == 1 || shared == "1" || shared == "true";
+    }
     const auto array = [](nlohmann::json &node) {
       if (node == "") node = nlohmann::json::array();
       return node.is_array();

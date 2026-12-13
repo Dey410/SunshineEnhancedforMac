@@ -1,8 +1,8 @@
 import HostKit
 import SwiftUI
 
-/// Devices management: full-height macOS split view with paired device list on the left and
-/// single-column per-device display, permissions, history, and unpair controls on the right.
+/// The paired devices: which there are, what the selected one is doing, and its options or those
+/// all devices share.
 public struct DevicesView: View {
   let model: AppModel
   @State private var showingGuide = false
@@ -12,23 +12,43 @@ public struct DevicesView: View {
     self.model = model
   }
 
-  private var selectedClient: PairedClient? {
-    if let id = model.selectedDeviceID, let match = model.clients.first(where: { $0.id == id }) {
-      return match
-    }
-    return model.clients.first
+  private var selected: PairedClient? {
+    model.clients.first { $0.id == model.selectedDeviceID } ?? model.clients.first
   }
 
   public var body: some View {
-    HStack(spacing: 0) {
-      sidebar
-        .frame(width: 248)
-        .background(Color(nsColor: .underPageBackgroundColor).opacity(0.65))
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        heading
 
-      Divider()
-
-      detailArea
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let selected {
+          if model.clients.count > 1 {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: min(model.clients.count, 3)),
+                      spacing: 10) {
+              ForEach(model.clients) { client in
+                DeviceTile(client: client, selected: client.id == selected.id) {
+                  model.selectedDeviceID = client.id
+                }
+              }
+            }
+          }
+          DeviceCard(model: model, client: selected)
+            .id(selected.id)
+          DeviceOptionsSection(model: model, client: selected)
+        } else {
+          ContentUnavailableView {
+            Label("No Paired Devices", systemImage: "ipad.landscape")
+          } description: {
+            Text("Pair an iPad or Moonlight client to stream your Mac.")
+          } actions: {
+            pairButton.buttonStyle(.borderedProminent)
+          }
+          .frame(maxWidth: .infinity, minHeight: 380)
+        }
+      }
+      .padding(24)
+      .frame(maxWidth: 1080)
+      .frame(maxWidth: .infinity)
     }
     .alert("Unpair all devices?", isPresented: $confirmingUnpairAll) {
       Button("Cancel", role: .cancel) {}
@@ -40,345 +60,101 @@ public struct DevicesView: View {
     }
   }
 
-  private var sidebar: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Text("Paired Devices")
-          .font(.subheadline.weight(.semibold))
+  private var heading: some View {
+    PageHeading(title: "Devices") {
+      Button {
+        showingGuide.toggle()
+      } label: {
+        Image(systemName: "questionmark.circle")
           .foregroundStyle(.secondary)
-        Spacer()
-        if !model.clients.isEmpty {
-          Text(verbatim: "\(model.clients.count)")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.tertiary)
-            .monospacedDigit()
-        }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 11)
-
-      Divider()
-
-      if model.clients.isEmpty {
-        VStack(spacing: 6) {
-          Spacer()
-          Text("No paired devices yet")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-          Spacer()
-        }
-        .padding(16)
-      } else {
-        ScrollView {
-          VStack(spacing: 3) {
-            ForEach(model.clients) { client in
-              DeviceSidebarRow(
-                client: client,
-                isSelected: selectedClient?.id == client.id
-              ) {
-                model.selectedDeviceID = client.id
-              }
-            }
-          }
-          .padding(8)
-        }
+      .buttonStyle(.borderless)
+      .help("Connection Guide")
+      .accessibilityLabel(Text("Connection Guide"))
+      .popover(isPresented: $showingGuide, arrowEdge: .bottom) {
+        ConnectionGuidePopover(model: model)
       }
 
-      Divider()
-
-      HStack(spacing: 8) {
-        Button {
-          model.pairingSheetPresented = true
+      if !model.clients.isEmpty {
+        Menu {
+          Button("Unpair All Devices", systemImage: "trash", role: .destructive) { confirmingUnpairAll = true }
         } label: {
-          Label("Pair Device…", systemImage: "plus")
+          Image(systemName: "ellipsis.circle")
+            .foregroundStyle(.secondary)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More Actions")
+        .accessibilityLabel(Text("More Actions"))
         .disabled(model.phase != .running)
 
-        Spacer()
-
-        if !model.clients.isEmpty {
-          Menu {
-            Button(role: .destructive) {
-              confirmingUnpairAll = true
-            } label: {
-              Label("Unpair All Devices", systemImage: "trash")
-            }
-          } label: {
-            Image(systemName: "ellipsis.circle")
-              .opacity(0.6)
-          }
-          .menuStyle(.borderlessButton)
-          .menuIndicator(.hidden)
-          .fixedSize()
-          .help("More Actions")
-          .accessibilityLabel(Text("More Actions"))
-          .disabled(model.phase != .running)
-        }
-
-        Button {
-          showingGuide.toggle()
-        } label: {
-          Image(systemName: "questionmark.circle")
-            .foregroundStyle(.secondary)
-        }
-        .buttonStyle(.borderless)
-        .help("Connection Guide")
-        .popover(isPresented: $showingGuide, arrowEdge: .top) {
-          ConnectionGuidePopover(model: model)
-        }
+        pairButton
       }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 9)
     }
   }
 
-  @ViewBuilder private var detailArea: some View {
-    if let client = selectedClient {
-      DeviceDetailPane(model: model, client: client)
-        .id(client.id)
-    } else {
-      ContentUnavailableView {
-        Label("No Paired Devices", systemImage: "ipad.landscape")
-      } description: {
-        Text("Pair an iPad or Moonlight client to stream your Mac.")
-      } actions: {
-        Button("Pair Device…") {
-          model.pairingSheetPresented = true
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(model.phase != .running)
-      }
+  private var pairButton: some View {
+    Button {
+      model.pairingSheetPresented = true
+    } label: {
+      Label("Pair Device…", systemImage: "plus")
     }
+    .disabled(model.phase != .running)
   }
 }
 
-private struct DeviceSidebarRow: View {
+/// A paired device to select, with the one thing about it that matters most.
+private struct DeviceTile: View {
   let client: PairedClient
-  let isSelected: Bool
+  let selected: Bool
   let action: () -> Void
 
-  private var subtitle: String {
-    if client.connected {
-      return String(localized: "Connected")
-    }
-    if !client.enabled {
-      return String(localized: "Access paused")
-    }
-    if client.permissions.isViewOnly {
-      return String(localized: "View-only")
-    }
-    if let seen = client.lastSeen {
-      return Formatting.when(seen)
-    }
-    return String(localized: "Paired")
+  private var status: (text: String, color: Color) {
+    if client.connected { return (String(localized: "Connected"), .green) }
+    if !client.enabled { return (String(localized: "Access paused"), .orange) }
+    if client.permissions.isViewOnly { return (String(localized: "View-only"), .orange) }
+    return (client.lastSeen.map { Formatting.when($0) } ?? String(localized: "Paired"), .secondary)
   }
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: 10) {
         Image(systemName: Formatting.deviceSymbol(for: client.name))
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(isSelected ? Color.white : (client.connected ? Color.accentColor : Color.secondary))
-          .frame(width: 28, height: 28)
-          .background(
-            isSelected
-              ? Color.white.opacity(0.22)
-              : (client.connected ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.12)),
-            in: .rect(cornerRadius: 7)
-          )
-
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(client.connected || selected ? Color.accentColor : .secondary)
+          .frame(width: 32, height: 32)
+          .background((client.connected || selected ? Color.accentColor : .secondary).opacity(0.13), in: .rect(cornerRadius: 8))
+          .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: client.name.isEmpty ? client.uuid : client.name)
+          Text(verbatim: client.displayName)
             .font(.callout.weight(.medium))
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
-            .lineLimit(1)
-          Text(verbatim: subtitle)
+            .help(client.displayName)
+          Text(verbatim: status.text)
             .font(.caption)
-            .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.82)) : AnyShapeStyle(client.permissions.isViewOnly && !client.connected ? Color.orange : Color.secondary))
-            .lineLimit(1)
+            .foregroundStyle(status.color)
         }
-
+        .lineLimit(1)
         Spacer(minLength: 4)
-
         if client.connected {
-          Circle()
-            .fill(isSelected ? Color.white : Color.green)
-            .frame(width: 7, height: 7)
-            .accessibilityHidden(true)
+          StatusDot(tone: .running, size: 7)
         }
       }
-      .padding(.horizontal, 9)
-      .padding(.vertical, 7)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(isSelected ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 8))
-      .contentShape(.rect(cornerRadius: 8))
+      .padding(.horizontal, 12)
+      .padding(.vertical, 10)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(HoverHighlightButtonStyle(cornerRadius: 12))
+    .background(selected ? Color.accentColor.opacity(0.10) : Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+    .overlay(
+      RoundedRectangle(cornerRadius: 12)
+        .strokeBorder(selected ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.6), lineWidth: selected ? 1.5 : 0.5)
+    )
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 
-/// Choose the size and refresh rate of the virtual display a device gets.
-private struct DisplayModeRows: View {
-  let model: AppModel
-  let client: PairedClient
-
-  @State private var editingSize = false
-  @State private var widthDraft = ""
-  @State private var heightDraft = ""
-
-  private struct Size: Hashable {
-    let width: Int
-    let height: Int
-    var text: String { "\(width) × \(height)" }
-  }
-
-  private enum Choice: Hashable {
-    case device
-    case size(Size)
-    case custom
-  }
-
-  /// iPad screens, largest first.
-  private static let iPadSizes = [
-    Size(width: 2752, height: 2064), Size(width: 2732, height: 2048),
-    Size(width: 2420, height: 1668), Size(width: 2360, height: 1640),
-  ]
-  private static let wideSizes = [
-    Size(width: 3840, height: 2160), Size(width: 2560, height: 1440), Size(width: 1920, height: 1080),
-  ]
-  private static let refreshRates: [Double] = [60, 90, 120]
-
-  private var mode: ClientDisplayMode? { client.displayModeOverride }
-  private var size: Size? { mode.map { Size(width: $0.width, height: $0.height) } }
-
-  private var draftSize: Size? {
-    guard let width = Int(widthDraft.trimmingCharacters(in: .whitespaces)),
-          let height = Int(heightDraft.trimmingCharacters(in: .whitespaces)),
-          ClientDisplayMode.isValidSize(width: width, height: height)
-    else {
-      return nil
-    }
-    return Size(width: width, height: height)
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack {
-        Text("Display Resolution")
-          .font(.callout)
-        Spacer()
-        Picker("Display Resolution", selection: Binding(
-          get: { editingSize ? .custom : size.map { .size($0) } ?? .device },
-          set: { choose($0) }
-        )) {
-          Text("Match Device").tag(Choice.device)
-          Divider()
-          if let size, !(Self.iPadSizes + Self.wideSizes).contains(size) {
-            Text(verbatim: size.text).tag(Choice.size(size))
-            Divider()
-          }
-          ForEach(Self.iPadSizes, id: \.self) { Text(verbatim: $0.text).tag(Choice.size($0)) }
-          Divider()
-          ForEach(Self.wideSizes, id: \.self) { Text(verbatim: $0.text).tag(Choice.size($0)) }
-          Divider()
-          Text("Custom…").tag(Choice.custom)
-        }
-        .labelsHidden()
-        .fixedSize()
-      }
-
-      if editingSize {
-        HStack(spacing: 6) {
-          Spacer()
-          TextField(String(localized: "Width"), text: $widthDraft, prompt: Text(verbatim: "2560"))
-            .frame(width: 64)
-          Text(verbatim: "×").foregroundStyle(.secondary)
-          TextField(String(localized: "Height"), text: $heightDraft, prompt: Text(verbatim: "1440"))
-            .frame(width: 64)
-          Button("Cancel") { editingSize = false }
-          Button("Apply") { applyDraft() }
-            .buttonStyle(.borderedProminent)
-            .disabled(draftSize == nil)
-        }
-        .textFieldStyle(.roundedBorder)
-        .multilineTextAlignment(.trailing)
-        .controlSize(.small)
-        .onSubmit { applyDraft() }
-        if draftSize == nil, !widthDraft.isEmpty, !heightDraft.isEmpty {
-          Text("Use even numbers, from 640 × 480 to 7680 × 4320.")
-            .font(.caption)
-            .foregroundStyle(.orange)
-        }
-      }
-
-      if let mode, !editingSize {
-        HStack {
-          Text("Refresh Rate")
-            .font(.callout)
-          Spacer()
-          Picker("Refresh Rate", selection: Binding(
-            get: { mode.refreshRate },
-            set: { rate in
-              var changed = mode
-              changed.refreshRate = rate
-              save(changed)
-            }
-          )) {
-            ForEach(Self.refreshRates, id: \.self) { rate in
-              Text(verbatim: "\(Int(rate)) Hz").tag(rate)
-            }
-            if !Self.refreshRates.contains(mode.refreshRate) {
-              Text(verbatim: "\(mode.refreshText) Hz").tag(mode.refreshRate)
-            }
-          }
-          .labelsHidden()
-          .fixedSize()
-        }
-      }
-
-      Text(mode == nil
-        ? String(localized: "The virtual display takes the resolution and refresh rate VoidLink asks for.")
-        : String(localized: "Sets the virtual display from the next stream on. The video keeps the resolution and frame rate chosen in VoidLink."))
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-  }
-
-  private func choose(_ choice: Choice) {
-    switch choice {
-    case .device:
-      editingSize = false
-      save(nil)
-    case .size(let size):
-      editingSize = false
-      save(ClientDisplayMode(width: size.width, height: size.height, refreshRate: mode?.refreshRate ?? defaultRefreshRate))
-    case .custom:
-      widthDraft = size.map { String($0.width) } ?? ""
-      heightDraft = size.map { String($0.height) } ?? ""
-      editingSize = true
-    }
-  }
-
-  private func applyDraft() {
-    guard let draftSize else { return }
-    choose(.size(draftSize))
-  }
-
-  /// The rate this device last streamed at, if it is one of the choices.
-  private var defaultRefreshRate: Double {
-    let last = Double(model.recentSessions(for: client).first?.targetFps ?? 0)
-    return Self.refreshRates.contains(last) ? last : 60
-  }
-
-  private func save(_ mode: ClientDisplayMode?) {
-    Task { await model.setClientDisplayMode(client, mode: mode) }
-  }
-}
-
-private struct DeviceDetailPane: View {
+/// What belongs to one device alone: its name, whether it may connect, its commands and its streams.
+private struct DeviceCard: View {
   let model: AppModel
   let client: PairedClient
 
@@ -386,75 +162,86 @@ private struct DeviceDetailPane: View {
   @State private var nameDraft = ""
   @State private var disconnecting = false
   @State private var confirmingUnpair = false
-  @State private var confirmingFullAccess = false
   @State private var inspectedSession: SessionSummary?
   @State private var editingCommands = false
 
-  private static let scalePresets = [100, 125, 150, 175, 200, 250, 300]
+  private var latest: SessionSummary? { model.recentSessions(for: client).first }
 
-  private var defaultScaleLabel: String {
-    let scale = model.config?.virtualDisplayScale ?? -1
-    return scale < 0 ? String(localized: "Auto") : "\(max(scale, 100))%"
-  }
-
-  private var clientRecent: [SessionSummary] {
-    model.recentSessions(for: client)
-  }
-
-  private var latestStreamMetaText: String? {
+  private var streamText: String? {
     let active = model.streams.first { AppModel.clientUUID(for: $0, among: model.clients) == client.uuid }
-    let recent = clientRecent.first
-    var parts: [String] = []
-    if let path = Formatting.connectionPath(active?.connectionPath ?? recent?.connectionPath ?? "") {
-      parts.append(path)
-    }
-    let width = active?.width ?? recent?.width ?? 0
-    let height = active?.height ?? recent?.height ?? 0
-    let fps = active?.targetFps ?? recent?.targetFps ?? 0
-    if width > 0, height > 0 {
-      parts.append("\(width) × \(height)")
-    }
-    if fps > 0 {
-      parts.append("\(fps) Hz")
-    }
+    let width = active?.width ?? latest?.width ?? 0
+    let height = active?.height ?? latest?.height ?? 0
+    let fps = active?.targetFps ?? latest?.targetFps ?? 0
+    let parts = [
+      Formatting.connectionPath(active?.connectionPath ?? latest?.connectionPath ?? ""),
+      width > 0 && height > 0 ? "\(width) × \(height)" : nil,
+      fps > 0 ? "\(fps) Hz" : nil,
+    ].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
-  private var layoutFootnote: String {
-    switch client.virtualDisplayLayout {
-    case "extended":
-      String(localized: "Always uses Extend for this device, overriding VoidLink's Desktop entry.")
-    case "exclusive":
-      String(localized: "Always uses Replace Main for this device, overriding VoidLink's Desktop entry.")
-    default:
-      String(localized: "Follows the Desktop entry chosen in VoidLink.")
-    }
-  }
-
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
-        header
-
-        if !client.enabled {
-          pausedAccessBanner
+    SurfaceCard(padding: 0) {
+      header.padding(16)
+      Divider()
+      HStack(alignment: .top, spacing: 0) {
+        cell {
+          Toggle("Allow Connections", isOn: Binding(
+            get: { client.enabled },
+            set: { enabled in Task { await model.setClientEnabled(client, enabled: enabled) } }
+          ))
+          .toggleStyle(.switch)
+          .controlSize(.small)
+          .labelsHidden()
+        } title: {
+          Text("Allow Connections")
+        } caption: {
+          Text("Turn off to pause this device without unpairing.")
         }
-
-        if client.permissions.isViewOnly {
-          viewOnlyBanner
+        Divider()
+        cell {
+          Button("Edit…") { editingCommands = true }
+            .controlSize(.small)
+            .disabled(model.phase != .running)
+        } title: {
+          let count = client.doCmds.count + client.undoCmds.count
+          HStack(spacing: 6) {
+            Text("Commands")
+            if count > 0 {
+              Text(verbatim: "\(count)").foregroundStyle(.secondary).monospacedDigit()
+            }
+          }
+        } caption: {
+          Text("Run commands or shortcuts when this device starts or stops streaming.")
         }
-
-        displaySection
-        inputSection
-        permissionsSection
-        commandsSection
-        recentSection
-        dangerZone
+        Divider()
+        cell {
+          Button("View All") { model.openHistory(device: client) }
+            .buttonStyle(.link)
+            .font(.callout)
+        } title: {
+          Text("Last Stream")
+        } caption: {
+          if let latest {
+            Button {
+              inspectedSession = latest
+            } label: {
+              HStack(spacing: 5) {
+                Text(verbatim: "\(Formatting.when(latest.startTime)) · \(Formatting.duration(latest.durationSeconds))")
+                if latest.verdict == "degraded" || latest.verdict == "failed" {
+                  VerdictLabel(verdict: latest.verdict)
+                    .foregroundStyle(VerdictLabel.color(latest.verdict))
+                }
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+              }
+            }
+            .buttonStyle(.plain)
+          } else {
+            Text("No recent streams from this device")
+          }
+        }
       }
-      .frame(maxWidth: 624, alignment: .leading)
-      .padding(.horizontal, 28)
-      .padding(.vertical, 22)
-      .frame(maxWidth: .infinity, alignment: .center)
+      .fixedSize(horizontal: false, vertical: true)
     }
     .sheet(item: $inspectedSession) { session in
       SessionDetailSheet(model: model, session: session)
@@ -479,16 +266,34 @@ private struct DeviceDetailPane: View {
     }
   }
 
+  private func cell(@ViewBuilder control: () -> some View, @ViewBuilder title: () -> some View,
+                    @ViewBuilder caption: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        title().font(.callout.weight(.medium))
+        Spacer(minLength: 4)
+        control()
+      }
+      .frame(minHeight: 22)
+      caption()
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+  }
+
   private var header: some View {
-    HStack(alignment: .center, spacing: 12) {
+    HStack(spacing: 12) {
       Image(systemName: Formatting.deviceSymbol(for: client.name))
-        .font(.system(size: 18, weight: .medium))
-        .foregroundStyle(client.connected ? Color.white : Color.secondary)
-        .frame(width: 40, height: 40)
-        .background(client.connected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 10))
+        .font(.system(size: 20, weight: .medium))
+        .foregroundStyle(client.connected ? Color.white : .secondary)
+        .frame(width: 46, height: 46)
+        .background(client.connected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 11))
         .accessibilityHidden(true)
 
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 3) {
         if renaming {
           HStack(spacing: 6) {
             TextField(String(localized: "Device Name"), text: $nameDraft)
@@ -497,60 +302,26 @@ private struct DeviceDetailPane: View {
               .onSubmit { commitRename() }
             Button("Save") { commitRename() }
               .buttonStyle(.borderedProminent)
-              .controlSize(.small)
               .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel") { renaming = false }
-              .controlSize(.small)
           }
+          .controlSize(.small)
         } else {
-          HStack(spacing: 6) {
-            Text(verbatim: client.name.isEmpty ? client.uuid : client.name)
-              .font(.title2.weight(.semibold))
-              .lineLimit(1)
-              .help(client.name)
-            Button {
-              nameDraft = client.name
-              renaming = true
-            } label: {
-              Image(systemName: "pencil")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Rename")
-          }
+          Text(verbatim: client.displayName)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+            .help(client.displayName)
         }
-
         HStack(spacing: 6) {
-          if client.connected {
-            StatusDot(tone: .running, size: 7)
-            Text("Connected now")
-              .foregroundStyle(.green)
-          } else if let seen = client.lastSeen {
-            Text("Last seen \(Formatting.when(seen))")
-              .foregroundStyle(.secondary)
-          } else if let paired = client.pairedAt {
-            Text("Paired \(Formatting.when(paired))")
-              .foregroundStyle(.secondary)
-          } else {
-            Text("Paired")
-              .foregroundStyle(.secondary)
-          }
-          if (client.connected || client.lastSeen != nil), let paired = client.pairedAt {
+          status
+          if let streamText {
             Text(verbatim: "·")
-              .foregroundStyle(.tertiary)
-            Text("Paired \(Formatting.when(paired))")
-              .foregroundStyle(.secondary)
+            Text(verbatim: streamText)
           }
         }
         .font(.caption)
-
-        if let meta = latestStreamMetaText {
-          Text(verbatim: meta)
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-        }
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
       }
 
       Spacer(minLength: 8)
@@ -565,6 +336,38 @@ private struct DeviceDetailPane: View {
         }
         .disabled(disconnecting)
       }
+      Menu {
+        Button("Rename", systemImage: "pencil") {
+          nameDraft = client.name
+          renaming = true
+        }
+        Divider()
+        Button("Unpair…", systemImage: "trash", role: .destructive) { confirmingUnpair = true }
+      } label: {
+        Image(systemName: "ellipsis.circle")
+          .foregroundStyle(.secondary)
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("More Actions")
+      .accessibilityLabel(Text("More Actions"))
+      .disabled(model.phase != .running)
+    }
+  }
+
+  @ViewBuilder private var status: some View {
+    if client.connected {
+      StatusDot(tone: .running, size: 7)
+      Text("Connected now").foregroundStyle(.green)
+    } else if !client.enabled {
+      Text("Access paused").foregroundStyle(.orange)
+    } else if let seen = client.lastSeen {
+      Text("Last seen \(Formatting.when(seen))")
+    } else if let paired = client.pairedAt {
+      Text("Paired \(Formatting.when(paired))")
+    } else {
+      Text("Paired")
     }
   }
 
@@ -573,380 +376,6 @@ private struct DeviceDetailPane: View {
     renaming = false
     guard !target.isEmpty, target != client.name else { return }
     Task { await model.renameClient(client, to: target) }
-  }
-
-  private var pausedAccessBanner: some View {
-    HStack(spacing: 12) {
-      Image(systemName: "pause.circle.fill")
-        .foregroundStyle(.orange)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Access paused")
-          .font(.callout.weight(.semibold))
-        Text("This device stays paired, but cannot connect until you resume access.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      Spacer(minLength: 8)
-      Button("Resume Access") {
-        Task { await model.setClientEnabled(client, enabled: true) }
-      }
-    }
-    .padding(12)
-    .background(Color.orange.opacity(0.11), in: .rect(cornerRadius: 10))
-    .overlay(
-      RoundedRectangle(cornerRadius: 10)
-        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
-    )
-  }
-
-  private var viewOnlyBanner: some View {
-    HStack(spacing: 12) {
-      Image(systemName: "eye.fill")
-        .foregroundStyle(.orange)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("View-only device")
-          .font(.callout.weight(.semibold))
-        Text("This device can view the screen, but touch and keyboard input are disabled.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      Spacer(minLength: 8)
-      Button("Allow All") { confirmingFullAccess = true }
-        .confirmationDialog("Grant all permissions?", isPresented: $confirmingFullAccess) {
-          Button("Allow All", role: .destructive) { Task { await model.allowAllPermissions(client) } }
-          Button("Cancel", role: .cancel) {}
-        } message: {
-          Text("This also enables file transfers and server commands for this device.")
-        }
-    }
-    .padding(12)
-    .background(Color.orange.opacity(0.11), in: .rect(cornerRadius: 10))
-    .overlay(
-      RoundedRectangle(cornerRadius: 10)
-        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
-    )
-  }
-
-  private var displaySection: some View {
-    // Sentinel -2 represents "Use Default (nil)".
-    let scaleSelection = Binding<Int>(
-      get: { client.virtualDisplayScaleOverride ?? -2 },
-      set: { val in
-        let override: Int? = (val == -2) ? nil : val
-        Task { await model.setClientScale(client, percent: override) }
-      }
-    )
-    let layoutSelection = Binding<String>(
-      get: {
-        switch client.virtualDisplayLayout {
-        case "extended", "exclusive": client.virtualDisplayLayout
-        default: ""
-        }
-      },
-      set: { layout in
-        Task { await model.setClientLayout(client, layout: layout) }
-      }
-    )
-
-    return VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Display").font(.headline)
-        Spacer()
-        Button("Desktop Arrangement") { model.selectedPage = .displays }.buttonStyle(.link)
-      }
-
-      SurfaceCard(padding: 0) {
-        HStack {
-          Text("UI Scale")
-            .font(.callout)
-          Spacer()
-          Picker("UI Scale", selection: scaleSelection) {
-            Text("Use Default (\(defaultScaleLabel))").tag(-2)
-            Divider()
-            Text("Auto").tag(-1)
-            ForEach(Self.scalePresets, id: \.self) { pct in
-              Text(verbatim: "\(pct)%").tag(pct)
-            }
-            if let custom = client.virtualDisplayScaleOverride,
-               custom >= 0, !Self.scalePresets.contains(custom) {
-              Text(verbatim: "\(custom)%").tag(custom)
-            }
-          }
-          .labelsHidden()
-          .fixedSize()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-
-        Divider().padding(.leading, 14)
-
-        DisplayModeRows(model: model, client: client)
-          .id(client.uuid)
-
-        Divider().padding(.leading, 14)
-
-        VStack(alignment: .leading, spacing: 7) {
-          HStack {
-            Text("Layout Lock")
-              .font(.callout)
-            Spacer()
-            Picker("Layout Lock", selection: layoutSelection) {
-              Text("Unset").tag("")
-              Text("Extend").tag("extended")
-              Text("Replace Main").tag("exclusive")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 250)
-          }
-          Text(verbatim: layoutFootnote)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-
-        Divider().padding(.leading, 14)
-
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("10-bit SDR for HDR")
-              .font(.callout)
-            Text("Serves HDR requests as 10-bit SDR to avoid washed-out colors on SDR screens.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
-          Toggle("10-bit SDR for HDR", isOn: Binding(
-            get: { client.prefer10BitSdr },
-            set: { val in Task { await model.setClientPrefer10BitSdr(client, enabled: val) } }
-          ))
-          .toggleStyle(.switch)
-          .labelsHidden()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-      }
-    }
-  }
-
-  /// The input a device can send. Game controllers aren't among it: the service can't make virtual
-  /// ones on macOS (`alloc_gamepad` in src/platform/macos/input.cpp).
-  private static let inputMask: ClientPermissions = [.touchAndPen, .keyboardAndMouse]
-
-  private var inputSection: some View {
-    let inputs = client.permissions.intersection(Self.inputMask)
-    return VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Input Devices").font(.headline)
-        Spacer()
-        Menu {
-          Button("Enable All Input") {
-            Task { await model.setClientPermission(client, mask: Self.inputMask, enabled: true) }
-          }
-          Button("Disable All Input") {
-            Task { await model.setClientPermission(client, mask: Self.inputMask, enabled: false) }
-          }
-        } label: {
-          Text(verbatim: inputs == Self.inputMask ? String(localized: "All Input")
-            : inputs.isEmpty ? String(localized: "No Input") : String(localized: "Custom"))
-        }
-        .fixedSize()
-      }
-      SurfaceCard(padding: 0) {
-        permissionToggle(title: "Touch & Apple Pencil", mask: .touchAndPen)
-        Divider().padding(.leading, 14)
-        permissionToggle(title: "Keyboard & Mouse", mask: .keyboardAndMouse)
-      }
-    }
-  }
-
-  private var permissionsSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Access & Sharing").font(.headline)
-        .padding(.horizontal, 2)
-
-      SurfaceCard(padding: 0) {
-        switchRow(
-          title: "Allow Connections",
-          subtitle: String(localized: "Turn off to pause this device without unpairing."),
-          isOn: Binding(
-            get: { client.enabled },
-            set: { enabled in Task { await model.setClientEnabled(client, enabled: enabled) } }
-          )
-        )
-        Divider().padding(.leading, 14)
-        permissionToggle(title: "Clipboard Sync", mask: .clipboard)
-        Divider().padding(.leading, 14)
-        permissionToggle(
-          title: "Start New Streams",
-          subtitle: String(localized: "Allows launching a new stream when no session is running."),
-          mask: .launch
-        )
-        Divider().padding(.leading, 14)
-        switchRow(title: "Allow Putting Mac to Sleep", isOn: Binding(
-          get: { client.allowSleep },
-          set: { allowed in Task { await model.setClientAllowSleep(client, allowed: allowed) } }
-        ))
-      }
-    }
-  }
-
-  private func switchRow(title: LocalizedStringKey, subtitle: String? = nil,
-                         isOn: Binding<Bool>) -> some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-          .font(.callout)
-        if let subtitle {
-          Text(verbatim: subtitle)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      Spacer()
-      Toggle(title, isOn: isOn)
-        .toggleStyle(.switch)
-        .labelsHidden()
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, subtitle == nil ? 8 : 9)
-  }
-
-  private func permissionToggle(title: LocalizedStringKey, subtitle: String? = nil,
-                                mask: ClientPermissions) -> some View {
-    switchRow(title: title, subtitle: subtitle, isOn: Binding(
-      get: { client.permissions.contains(mask) },
-      set: { enabled in
-        Task { await model.setClientPermission(client, mask: mask, enabled: enabled) }
-      }
-    ))
-  }
-
-  private var commandsSection: some View {
-    let count = client.doCmds.count + client.undoCmds.count
-    return VStack(alignment: .leading, spacing: 8) {
-      Text("Automation").font(.headline)
-        .padding(.horizontal, 2)
-
-      SurfaceCard(padding: 0) {
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Commands")
-              .font(.callout)
-            Text("Run commands or shortcuts when this device starts or stops streaming.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
-          if count > 0 {
-            Text(verbatim: "\(count)").foregroundStyle(.secondary).font(.callout)
-          }
-          Button("Edit…") { editingCommands = true }
-            .controlSize(.small)
-            .disabled(model.phase != .running)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-      }
-    }
-  }
-
-  private var recentSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("Recent Connections")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.secondary)
-        Spacer()
-        Button("View All") {
-          model.openHistory(device: client)
-        }
-        .buttonStyle(.link)
-        .font(.callout)
-      }
-      .padding(.horizontal, 2)
-
-      SurfaceCard(padding: 0) {
-        if clientRecent.isEmpty {
-          Text("No recent streams from this device")
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(14)
-        } else {
-          ForEach(Array(clientRecent.prefix(3).enumerated()), id: \.element.id) { index, session in
-            if index > 0 {
-              Divider().padding(.leading, 14)
-            }
-            Button {
-              inspectedSession = session
-            } label: {
-              HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                  HStack(spacing: 6) {
-                    Text(verbatim: session.appName.isEmpty ? "Desktop" : session.appName)
-                      .font(.callout.weight(.medium))
-                    if session.verdict == "degraded" || session.verdict == "failed" {
-                      Circle()
-                        .fill(session.verdict == "failed" ? Color.red : Color.orange)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    }
-                  }
-                  Text(verbatim: [Formatting.when(session.startTime), Formatting.connectionPath(session.connectionPath)]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(verbatim: Formatting.duration(session.durationSeconds))
-                  .font(.callout)
-                  .foregroundStyle(.secondary)
-                  .monospacedDigit()
-                Image(systemName: "chevron.right")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(.tertiary)
-              }
-              .padding(.horizontal, 14)
-              .padding(.vertical, 9)
-              .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-          }
-        }
-      }
-    }
-  }
-
-  private var dangerZone: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Danger Zone")
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 2)
-
-      SurfaceCard(padding: 0) {
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Unpair Device")
-              .font(.callout)
-            Text("Remove this device so it must pair again before reconnecting.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          Spacer(minLength: 8)
-          Button(role: .destructive) {
-            confirmingUnpair = true
-          } label: {
-            Text("Unpair…")
-              .foregroundStyle(.red)
-          }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-      }
-    }
   }
 }
 

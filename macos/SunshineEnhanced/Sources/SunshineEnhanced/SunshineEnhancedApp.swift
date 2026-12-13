@@ -63,30 +63,6 @@ struct SunshineEnhancedApp: App {
         .countsAsWindow(.settings, in: delegate.windows)
     }
 
-    Window("Latency Test Clock", id: ToolboxWindowID.latencyClock) {
-      LatencyClockWindow()
-        .countsAsWindow(.auxiliary, in: delegate.windows)
-    }
-    .defaultSize(width: 600, height: 300)
-    .defaultLaunchBehavior(.suppressed)
-    .restorationBehavior(.disabled)
-
-    Window("Touch & Apple Pencil Pad", id: ToolboxWindowID.touchPad) {
-      TouchPencilTestWindow()
-        .countsAsWindow(.auxiliary, in: delegate.windows)
-    }
-    .defaultSize(width: 640, height: 480)
-    .defaultLaunchBehavior(.suppressed)
-    .restorationBehavior(.disabled)
-
-    Window("Frame Pacing & A/V Sync", id: ToolboxWindowID.framePacing) {
-      FramePacingTestWindow()
-        .countsAsWindow(.auxiliary, in: delegate.windows)
-    }
-    .defaultSize(width: 580, height: 290)
-    .defaultLaunchBehavior(.suppressed)
-    .restorationBehavior(.disabled)
-
     MenuBarExtra(isInserted: $showInMenuBar) {
       MenuBarPanel(model: delegate.model, opener: delegate.opener)
     } label: {

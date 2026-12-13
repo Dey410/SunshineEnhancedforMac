@@ -251,6 +251,22 @@ namespace nvhttp {
   bool set_client_enabled(std::string_view uuid, bool enabled);
 
   /**
+   * @brief Whether all paired devices have the same options.
+   */
+  bool client_options_shared();
+
+  /**
+   * @brief Share one device's options with all others, or let each have its own again.
+   *
+   * While shared, newly paired devices get them too. Call again after changing a device to pass the
+   * change on. Streams of devices that lose a permission end.
+   * @param shared Whether the options are shared. Turning this off leaves every device as it is.
+   * @param uuid The device whose options the others get. Not used to turn sharing off.
+   * @return Whether it was saved.
+   */
+  bool set_client_options_shared(bool shared, std::string_view uuid);
+
+  /**
    * @brief Get all paired clients.
    * @return The list of all paired clients.
    * @examples

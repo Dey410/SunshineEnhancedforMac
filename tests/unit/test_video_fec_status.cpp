@@ -155,3 +155,20 @@ TEST(VideoFecStatusTracker, ForgetsFramesOutsideTheWindow) {
   EXPECT_FALSE(tracker.record(old_block, 2000));
   EXPECT_EQ(tracker.duplicate_reports(), 0u);
 }
+
+TEST(VideoFecStatusTracker, CountsEachLostFrameOnce) {
+  fec_report_tracker_t tracker;
+  tracker.record(report(1, 10, 2, 10, 2, 20, 0, 1), 9);  // Complete.
+  tracker.record(report(2, 10, 2, 8, 2, 20, 0, 1), 9);  // Rebuilt.
+  EXPECT_EQ(tracker.lost_frames(), 0u);
+
+  const auto lost = report(3, 10, 2, 7, 2, 20, 0, 2);
+  tracker.record(lost, 9);
+  tracker.record(lost, 9);  // Sent twice.
+  tracker.record(report(3, 10, 2, 5, 2, 20, 1, 2), 9);  // Another block of the same frame.
+  EXPECT_EQ(tracker.lost_frames(), 1u);
+
+  tracker.record(report(4, 10, 2, 0, 1, 20, 0, 1), 9);
+  tracker.record(report(10, 10, 2, 0, 1, 20, 0, 1), 9);  // Never sent.
+  EXPECT_EQ(tracker.lost_frames(), 2u);
+}
