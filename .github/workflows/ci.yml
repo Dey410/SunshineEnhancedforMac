@@ -61,6 +61,18 @@ jobs:
       release_commit: ${{ github.sha }}
       release_version: ${{ inputs.release_version || (github.ref_type == 'tag' && github.ref_name) || '2.0.0-pr-validation' }}
       release_channel: 'legacy'
+    # The signing and notarization secrets exist only in the "release" environment, yet the caller
+    # still has to pass each one by name: one that isn't passed is an empty string in the called
+    # workflow, even in its job that sets the environment. Here they resolve to empty, since this
+    # job has no environment and the repository holds no secrets, so only a release job gets values.
+    # Keep it that way: a repository secret with one of these names would reach pull request builds.
+    secrets:
+      APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+      APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+      APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_NOTARYTOOL_PASSWORD: ${{ secrets.APPLE_NOTARYTOOL_PASSWORD }}
 
   # Puts the tag's DMG on a draft release, to write the notes and publish by hand. Update checks skip
   # drafts and need the asset under exactly this name (src/update_release.h).
