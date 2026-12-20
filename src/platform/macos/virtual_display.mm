@@ -202,6 +202,9 @@ namespace platf::macos_virtual_display {
 
     dispatch_queue_t reconcile_queue();
     std::atomic<std::uint64_t> restore_follow_up_generation {0};
+    std::atomic<std::uint64_t> restore_follow_up_done {0};  ///< The last generation whose follow-up ran.
+    std::atomic<int> removals_in_progress {0};  ///< Virtual displays being removed, which turns the physical displays back on.
+    std::atomic<bool> awaiting_wake {false};  ///< Displays a removed virtual display turned back on are still off or asleep.
 
     // For the restore helper, which has no event loop of its own.
     void pump_events(const std::chrono::milliseconds duration) {
@@ -579,6 +582,7 @@ namespace platf::macos_virtual_display {
           return;
         }
         saved->apply_restore();
+        restore_follow_up_done = generation;
       });
     }
 
@@ -1147,6 +1151,7 @@ namespace platf::macos_virtual_display {
     void hold_until_awake(CGVirtualDisplay *screen, std::vector<CGDirectDisplayID> ids) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), reconcile_queue(), ^{
         if (current_id.load() != kCGNullDirectDisplay) {
+          awaiting_wake = false;
           return;  // A new virtual display has taken over.
         }
         const auto online = split_offline(ids).first;
@@ -1154,11 +1159,17 @@ namespace platf::macos_virtual_display {
               return !is_gone(id) && (!is_active(id) || CGDisplayIsAsleep(id));
             })) {
           hold_until_awake(screen, ids);
+        } else {
+          awaiting_wake = false;
         }
       });
     }
 
     virtual_display_t::~virtual_display_t() {
+      ++removals_in_progress;
+      auto removal_done = util::fail_guard([]() {
+        --removals_in_progress;
+      });
       auto other_modes = std::make_shared<saved_modes_t>();
       bool restored = true;
       if (!turned_off.empty()) {
@@ -1181,6 +1192,7 @@ namespace platf::macos_virtual_display {
       }
 
       if (!restored) {
+        awaiting_wake = true;
         hold_until_awake(display, turned_off);
       }
       display = nil;
@@ -1853,6 +1865,11 @@ namespace platf::macos_virtual_display {
 
   bool display_changes_settled() {
     return settled_generation.load() == change_generation.load();
+  }
+
+  bool display_restore_settled() {
+    return removals_in_progress.load() == 0 && !awaiting_wake.load() &&
+           restore_follow_up_done.load() == restore_follow_up_generation.load() && display_changes_settled();
   }
 
   void recover_disabled_displays() {

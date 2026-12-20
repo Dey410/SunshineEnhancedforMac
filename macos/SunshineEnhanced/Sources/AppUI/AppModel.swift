@@ -1097,6 +1097,11 @@ public final class AppModel {
     await change(ServiceConfig.Key.lidCloseEndsStreams, to: enabled) { $0.lidCloseEndsStreams = enabled }
   }
 
+  /// Whether the displays turn off after a client disconnects (`display_off_on_client_disconnect`).
+  public func setDisplayOffOnClientDisconnect(_ enabled: Bool) async {
+    await change(ServiceConfig.Key.displayOffOnClientDisconnect, to: enabled) { $0.displayOffOnClientDisconnect = enabled }
+  }
+
   /// Advertise pen and touch input capability (`native_pen_touch`).
   public func setNativePenTouch(_ enabled: Bool) async {
     await change(ServiceConfig.Key.nativePenTouch, to: enabled) { $0.nativePenTouch = enabled }

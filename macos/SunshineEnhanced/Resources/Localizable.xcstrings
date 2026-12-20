@@ -7028,6 +7028,17 @@
         }
       }
     },
+    "Turn Off Display When Device Disconnects": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备断开后关闭显示器"
+          }
+        }
+      }
+    },
     "Turn On": {
       "localizations": {
         "zh-Hans": {
@@ -7764,6 +7775,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始串流时"
+          }
+        }
+      }
+    },
+    "When the last device disconnects, turns this Mac's display off after 10 seconds unless someone uses this Mac.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最后一台设备断开后，若 10 秒内无人使用这台 Mac，就关闭它的显示器。"
           }
         }
       }

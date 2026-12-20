@@ -47,6 +47,7 @@ config = {
     'virtual_display_keep_while_paused': 'enabled',
     'dd_paused_virtual_display_timeout_secs': '7200',
     'lid_close_ends_streams': 'enabled',
+    'display_off_on_client_disconnect': 'disabled',
     'upnp': 'disabled',
     'enable_pairing': 'enabled',
     'enable_discovery': 'enabled',

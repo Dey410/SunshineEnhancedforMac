@@ -1296,6 +1296,8 @@ public struct ServiceConfig: Equatable, Sendable {
   public var pausedVirtualDisplayTimeoutSecs: Int
   /// Whether closing a MacBook lid ends active streams (`lid_close_ends_streams`).
   public var lidCloseEndsStreams: Bool
+  /// Whether the displays turn off after a client disconnects (`display_off_on_client_disconnect`).
+  public var displayOffOnClientDisconnect: Bool
   /// Advertise pen and touch input capability (`native_pen_touch`).
   public var nativePenTouch: Bool
   /// Stream Mac audio to the client (`stream_audio`).
@@ -1360,7 +1362,8 @@ public struct ServiceConfig: Equatable, Sendable {
               locale: String? = nil, virtualDisplayScale: Int = 0, hevcMode: Int = 0, av1Mode: Int = 0,
               maxBitrateKbps: Int = 0, minimumFpsTarget: Int = 20,
               keepVirtualDisplayWhilePaused: Bool = true, pausedVirtualDisplayTimeoutSecs: Int = 7200,
-              lidCloseEndsStreams: Bool = true, nativePenTouch: Bool = true, streamAudio: Bool = true,
+              lidCloseEndsStreams: Bool = true, displayOffOnClientDisconnect: Bool = false,
+              nativePenTouch: Bool = true, streamAudio: Bool = true,
               addressFamily: String = "ipv4", basePort: Int = 47989, upnp: Bool = false,
               enablePairing: Bool = true, enableDiscovery: Bool = true, minLogLevel: String = "info",
               audioSink: String? = nil, audioFormat: String = "opus", highQualityAudio: Bool = false,
@@ -1383,6 +1386,7 @@ public struct ServiceConfig: Equatable, Sendable {
     self.keepVirtualDisplayWhilePaused = keepVirtualDisplayWhilePaused
     self.pausedVirtualDisplayTimeoutSecs = pausedVirtualDisplayTimeoutSecs
     self.lidCloseEndsStreams = lidCloseEndsStreams
+    self.displayOffOnClientDisconnect = displayOffOnClientDisconnect
     self.nativePenTouch = nativePenTouch
     self.streamAudio = streamAudio
     self.addressFamily = addressFamily
@@ -1441,6 +1445,7 @@ public struct ServiceConfig: Equatable, Sendable {
     keepVirtualDisplayWhilePaused = string(Key.keepVirtualDisplayWhilePaused).map(Self.isTrue) ?? true
     pausedVirtualDisplayTimeoutSecs = int(Key.pausedVirtualDisplayTimeoutSecs) ?? 7200
     lidCloseEndsStreams = string(Key.lidCloseEndsStreams).map(Self.isTrue) ?? true
+    displayOffOnClientDisconnect = string(Key.displayOffOnClientDisconnect).map(Self.isTrue) ?? false
     nativePenTouch = string(Key.nativePenTouch).map(Self.isTrue) ?? true
     streamAudio = string(Key.streamAudio).map(Self.isTrue) ?? true
     addressFamily = string(Key.addressFamily) ?? "ipv4"
@@ -1498,6 +1503,7 @@ public struct ServiceConfig: Equatable, Sendable {
     public static let keepVirtualDisplayWhilePaused = "virtual_display_keep_while_paused"
     public static let pausedVirtualDisplayTimeoutSecs = "dd_paused_virtual_display_timeout_secs"
     public static let lidCloseEndsStreams = "lid_close_ends_streams"
+    public static let displayOffOnClientDisconnect = "display_off_on_client_disconnect"
     public static let nativePenTouch = "native_pen_touch"
     public static let streamAudio = "stream_audio"
     public static let addressFamily = "address_family"

@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/platform/macos/test_display_policy.cpp
- * @brief Tests for the macOS lid, exclusive layout, capture recovery, wake, virtual display size and serial, and remembered position decisions.
+ * @brief Tests for the macOS lid, exclusive layout, capture recovery, wake, virtual display size and serial, remembered position, and display-off-after-disconnect decisions.
  */
 // test includes
 #include "../../../tests_common.h"
@@ -901,4 +901,146 @@ TEST(MacosDisplayModeRestore, DetectsHdrDriftOnlyWhenBothStatesAreKnownAndDiffer
   EXPECT_FALSE(hdr_state_drifted(std::nullopt, false));
   EXPECT_FALSE(hdr_state_drifted(true, std::nullopt));
   EXPECT_FALSE(hdr_state_drifted(std::nullopt, std::nullopt));
+}
+
+TEST(MacosDisplayOffAfterStream, OnlyWhenTheLastStreamEndsBecauseItsClientWentAway) {
+  EXPECT_TRUE(display_off_after_stream(true, true, true));
+  // The setting is off by default.
+  EXPECT_FALSE(display_off_after_stream(false, true, true));
+  // Another stream still shows the screen.
+  EXPECT_FALSE(display_off_after_stream(true, false, true));
+  // The host ended it: the app exited, the lid closed, or the Mac went to sleep.
+  EXPECT_FALSE(display_off_after_stream(true, true, false));
+}
+
+TEST(MacosDisplayOffAfterStream, CountsLocalInputOnlyAfterTheClientsKeysAreReleased) {
+  // Nothing touched since well before the disconnect: the client's input was the last.
+  EXPECT_FALSE(local_input_since_disconnect(30s, 10s));
+  // Releasing the client's keys and buttons posts events just after it disconnects.
+  EXPECT_FALSE(local_input_since_disconnect(9500ms, 10s));
+  EXPECT_FALSE(local_input_since_disconnect(0s, 800ms));
+  // Someone moved the mouse 3 s ago, 7 s after the disconnect.
+  EXPECT_TRUE(local_input_since_disconnect(3s, 10s));
+  EXPECT_TRUE(local_input_since_disconnect(0s, 2s));
+}
+
+namespace {
+  /// Displays settled, nothing streaming, nobody at the Mac, and no virtual display.
+  display_off_inputs_t quiet_at(const clock::time_point now) {
+    return {
+      .now = now,
+      .enabled = true,
+      .stream_running = false,
+      .launch_pending = false,
+      .local_input = false,
+      .virtual_display_up = false,
+      .displays_settled = true,
+    };
+  }
+}  // namespace
+
+TEST(MacosDisplayOffAfterDisconnect, TurnsOffOnceTheGracePeriodPasses) {
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  for (auto at = 1s; at < display_off_after_disconnect_t::grace; at += 1s) {
+    EXPECT_EQ(plan.next(quiet_at(start + at)), display_off_step_e::wait) << at.count();
+  }
+  EXPECT_EQ(plan.next(quiet_at(start + display_off_after_disconnect_t::grace)), display_off_step_e::turn_off_and_finish);
+}
+
+TEST(MacosDisplayOffAfterDisconnect, WaitsForTheDisplaysToSettleAfterTheVirtualDisplayGoes) {
+  // The exclusive layout: removing the virtual display turns the physical displays back on, which
+  // takes longer than the grace period here.
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  auto changing = quiet_at(start + 1s);
+  changing.displays_settled = false;
+  for (auto at = 1s; at <= 15s; at += 1s) {
+    changing.now = start + at;
+    EXPECT_EQ(plan.next(changing), display_off_step_e::wait) << at.count();
+  }
+  // Settled at 16 s: still waits out the quiet period, in case another change follows.
+  EXPECT_EQ(plan.next(quiet_at(start + 16s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 17s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 18s)), display_off_step_e::turn_off_and_finish);
+}
+
+TEST(MacosDisplayOffAfterDisconnect, AChangeDuringTheQuietPeriodStartsItOver) {
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  EXPECT_EQ(plan.next(quiet_at(start + 9s)), display_off_step_e::wait);
+  // A display mode restore follow-up runs.
+  auto changing = quiet_at(start + 10s);
+  changing.displays_settled = false;
+  EXPECT_EQ(plan.next(changing), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 11s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 12s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 13s)), display_off_step_e::turn_off_and_finish);
+}
+
+TEST(MacosDisplayOffAfterDisconnect, TurnsOffAgainAfterAPausedSessionsVirtualDisplayGoes) {
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  auto held = quiet_at(start + 10s);
+  held.virtual_display_up = true;
+  EXPECT_EQ(plan.next(held), display_off_step_e::wait);
+  // The extended layout leaves the physical displays on while the paused session keeps its virtual display.
+  held.now = start + 12s;
+  EXPECT_EQ(plan.next(held), display_off_step_e::turn_off);
+  // Once is enough while it's held, however long the pause lasts.
+  for (auto at = 13s; at <= 120s; at += 1s) {
+    held.now = start + at;
+    EXPECT_EQ(plan.next(held), display_off_step_e::wait) << at.count();
+  }
+  // The pause times out: removing the virtual display wakes the displays and turns any it turned off back on.
+  auto removing = quiet_at(start + 121s);
+  removing.displays_settled = false;
+  EXPECT_EQ(plan.next(removing), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 122s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 124s)), display_off_step_e::turn_off_and_finish);
+}
+
+TEST(MacosDisplayOffAfterDisconnect, WaitsWhileAClientIsStartingAStream) {
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  auto launching = quiet_at(start + 20s);
+  launching.launch_pending = true;
+  EXPECT_EQ(plan.next(launching), display_off_step_e::wait);
+  // The launch gave up without a stream.
+  EXPECT_EQ(plan.next(quiet_at(start + 21s)), display_off_step_e::wait);
+  EXPECT_EQ(plan.next(quiet_at(start + 23s)), display_off_step_e::turn_off_and_finish);
+}
+
+TEST(MacosDisplayOffAfterDisconnect, CancelsWhenAStreamRunsTheMacIsUsedOrTheSettingIsTurnedOff) {
+  const auto start = clock::now();
+  for (const auto change : {+[](display_off_inputs_t &inputs) {
+                              inputs.stream_running = true;
+                            },
+                            +[](display_off_inputs_t &inputs) {
+                              inputs.local_input = true;
+                            },
+                            +[](display_off_inputs_t &inputs) {
+                              inputs.enabled = false;
+                            }}) {
+    for (const bool held : {false, true}) {
+      display_off_after_disconnect_t plan {start};
+      auto before = quiet_at(start + 5s);
+      before.virtual_display_up = held;
+      EXPECT_EQ(plan.next(before), display_off_step_e::wait);
+      auto cancelled = quiet_at(start + 30s);
+      cancelled.virtual_display_up = held;
+      change(cancelled);
+      EXPECT_EQ(plan.next(cancelled), display_off_step_e::cancel);
+    }
+  }
+}
+
+TEST(MacosDisplayOffAfterDisconnect, CancelsWhileTheDisplaysAreStillChanging) {
+  // Someone at the Mac during the restore: their input wins over waiting for the displays.
+  const auto start = clock::now();
+  display_off_after_disconnect_t plan {start};
+  auto inputs = quiet_at(start + 3s);
+  inputs.displays_settled = false;
+  inputs.local_input = true;
+  EXPECT_EQ(plan.next(inputs), display_off_step_e::cancel);
 }

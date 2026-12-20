@@ -382,7 +382,7 @@ private struct VirtualDisplayControls: View {
   }
 }
 
-/// Tab 2: Default UI Scale, HEVC/HDR, Max Bitrate, Keep Display While Paused, Touch & Apple Pencil.
+/// Tab 2: Default UI Scale, HEVC/HDR, Max Bitrate, Keep Display While Paused, Display Off After Disconnect, Touch & Apple Pencil.
 struct DisplaySettings: View {
   let model: AppModel
   @State private var showAdvancedEncoding: Bool
@@ -415,6 +415,15 @@ struct DisplaySettings: View {
           }
           .disabled(disabled)
         }
+
+        Toggle(isOn: Binding(
+          get: { cfg.displayOffOnClientDisconnect },
+          set: { val in Task { await model.setDisplayOffOnClientDisconnect(val) } }
+        )) {
+          Text("Turn Off Display When Device Disconnects")
+          Text("When the last device disconnects, turns this Mac's display off after 10 seconds unless someone uses this Mac.")
+        }
+        .disabled(disabled)
       }
 
       Section("Video Encoding") {

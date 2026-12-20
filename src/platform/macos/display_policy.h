@@ -1,6 +1,6 @@
 /**
  * @file src/platform/macos/display_policy.h
- * @brief CoreGraphics-independent decisions for lid transitions, the exclusive and extended layouts, and capture recovery.
+ * @brief CoreGraphics-independent decisions for lid transitions, the exclusive and extended layouts, capture recovery, and turning the displays off after a client disconnects.
  * @details Kept free of Apple frameworks so the unit tests can check them without displays.
  */
 #pragma once
@@ -382,4 +382,71 @@ namespace platf::macos_display_policy {
    * @brief Whether a display's HDR state changed from a saved snapshot and should be restored.
    */
   bool hdr_state_drifted(std::optional<bool> saved, std::optional<bool> current);
+
+  /**
+   * @brief Whether a stream's end should turn the Mac's displays off, as display_off_on_client_disconnect asks.
+   * @details Only when the client went away (it disconnected, stopped answering, or was disconnected
+   *          from the web UI) and no other stream is left. The host ending a stream, as when the app
+   *          exits, the lid closes, or the Mac goes to sleep, leaves the displays alone. A paused
+   *          session counts: the game still running doesn't keep the screen on.
+   * @param enabled The display_off_on_client_disconnect setting.
+   * @param last_stream Whether this was the last stream running.
+   * @param client_disconnected Whether the stream ended because its client went away.
+   */
+  bool display_off_after_stream(bool enabled, bool last_stream, bool client_disconnected);
+
+  /**
+   * @brief Whether the Mac's own keyboard, mouse, or trackpad was used since the client disconnected.
+   * @details Input from the client stops when it disconnects. Releasing the keys and buttons it held
+   *          can still post events just after, so input in the first second doesn't count.
+   * @param input_idle How long since the last input event, as the HID system reports it.
+   * @param since_disconnect How long since the client disconnected.
+   */
+  bool local_input_since_disconnect(clock::duration input_idle, clock::duration since_disconnect);
+
+  /// What display_off_after_disconnect_t says to do next.
+  enum class display_off_step_e {
+    wait,  ///< Check again later.
+    turn_off,  ///< Turn the displays off, and keep checking: removing the paused session's virtual display turns them back on.
+    turn_off_and_finish,  ///< Turn the displays off; nothing is left to turn them back on.
+    cancel,  ///< Stop: someone is using the Mac or streaming again, or the setting was turned off.
+  };
+
+  /// What display_off_after_disconnect_t goes by, read about once a second.
+  struct display_off_inputs_t {
+    clock::time_point now;
+    bool enabled = true;  ///< The display_off_on_client_disconnect setting, which can be turned off meanwhile.
+    bool stream_running = false;  ///< A stream is running again: it wakes the displays, and its own end decides again.
+    bool launch_pending = false;  ///< A client is starting a stream.
+    bool local_input = false;  ///< From local_input_since_disconnect().
+    bool virtual_display_up = false;  ///< A virtual display is still up, kept for a paused session.
+    bool displays_settled = false;  ///< No virtual display is being removed, no display modes are being restored, and display changes have settled.
+  };
+
+  /**
+   * @brief Turns the displays off a little after the last stream ends because its client disconnected.
+   * @details Waits `grace` after the disconnect, so a client that reconnects right away doesn't find
+   *          the screen off (and locked, when Lock Screen settings lock it with the display), and
+   *          until the displays have been settled for `quiet`: removing the virtual display turns the
+   *          physical displays back on and restores their modes, which would undo turning them off.
+   *          While a paused session keeps its virtual display, the displays are turned off once, and
+   *          again after the virtual display goes. A stream running again, local input, or turning
+   *          the setting off cancels it.
+   */
+  class display_off_after_disconnect_t {
+  public:
+    static constexpr clock::duration grace = std::chrono::seconds {10};
+    static constexpr clock::duration quiet = std::chrono::seconds {2};
+
+    /// @param disconnected_at When the last stream ended.
+    explicit display_off_after_disconnect_t(clock::time_point disconnected_at);
+
+    /// What to do now.
+    display_off_step_e next(const display_off_inputs_t &inputs);
+
+  private:
+    clock::time_point disconnected_at;
+    std::optional<clock::time_point> settled_since;
+    bool turned_off_while_held = false;
+  };
 }  // namespace platf::macos_display_policy
