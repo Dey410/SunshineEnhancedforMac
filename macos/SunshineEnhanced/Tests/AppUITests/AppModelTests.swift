@@ -755,6 +755,8 @@ private func attachedModel(_ stub: ServiceStub, addresses: HostAddresses = HostA
     #expect(model.config?.pausedVirtualDisplayTimeoutSecs == 1800)
     await model.setLidCloseEndsStreams(true)
     #expect(model.config?.lidCloseEndsStreams == true)
+    await model.setDisplayOffOnClientDisconnect(true)
+    #expect(model.config?.displayOffOnClientDisconnect == true)
     await model.setUPnP(true)
     #expect(model.config?.upnp == true)
     await model.setEnablePairing(false)

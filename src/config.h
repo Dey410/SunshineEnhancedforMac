@@ -281,6 +281,7 @@ namespace config {
     bool realtime_stats_enabled {true};  ///< Sample live host stats (CPU/GPU/RAM/VRAM) for the web UI
     int realtime_stats_poll_interval_ms {2000};  ///< Host stats sampler interval in milliseconds
     bool lid_close_ends_streams {true};  ///< macOS: end streams when a MacBook's lid closes, even if the Mac stays awake.
+    bool display_off_on_client_disconnect {false};  ///< macOS: turn the displays off after the last stream ends because its client disconnected.
   };
 
   extern video_t video;

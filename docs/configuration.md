@@ -326,6 +326,41 @@ using the examples below as reference.
     </tr>
 </table>
 
+### display_off_on_client_disconnect
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Turn the Mac's displays off when the last stream ends because its client went away: the
+            client disconnected or stopped answering, or was disconnected from the host. Without
+            this, the screen stays on after a remote session until macOS's own display sleep timer
+            runs out. A paused session counts: leaving the game running doesn't keep the screen on.
+            @note{The displays turn off 10 seconds after the disconnect, once displays turned off for
+            the stream are back on and settled, so a client that reconnects right away doesn't find
+            the screen off. Using the Mac's own keyboard, mouse, or trackpad in the meantime, or a
+            stream starting, leaves the displays on. While a paused session keeps its virtual
+            display, the displays are turned off again after it's removed.}
+            @note{The Mac locks too only if Lock Screen settings ask for a password when the display
+            turns off. A stream ended by the host, as when the app exits or the lid closes, leaves
+            the displays alone.}
+            @note{Applies to macOS only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            display_off_on_client_disconnect = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 <!-- The update command mechanism was removed. Sunshine now only notifies about updates. -->
 
 ## Input

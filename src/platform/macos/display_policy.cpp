@@ -438,4 +438,42 @@ namespace platf::macos_display_policy {
   bool hdr_state_drifted(const std::optional<bool> saved, const std::optional<bool> current) {
     return saved.has_value() && current.has_value() && *saved != *current;
   }
+
+  bool display_off_after_stream(const bool enabled, const bool last_stream, const bool client_disconnected) {
+    return enabled && last_stream && client_disconnected;
+  }
+
+  bool local_input_since_disconnect(const clock::duration input_idle, const clock::duration since_disconnect) {
+    constexpr clock::duration release_window = std::chrono::seconds {1};
+    return input_idle + release_window < since_disconnect;
+  }
+
+  display_off_after_disconnect_t::display_off_after_disconnect_t(const clock::time_point disconnected_at):
+      disconnected_at {disconnected_at} {
+  }
+
+  display_off_step_e display_off_after_disconnect_t::next(const display_off_inputs_t &inputs) {
+    if (!inputs.enabled || inputs.stream_running || inputs.local_input) {
+      return display_off_step_e::cancel;
+    }
+    if (inputs.launch_pending || !inputs.displays_settled) {
+      settled_since.reset();
+      return display_off_step_e::wait;
+    }
+    if (!settled_since) {
+      settled_since = inputs.now;
+    }
+    if (inputs.now - disconnected_at < grace || inputs.now - *settled_since < quiet) {
+      return display_off_step_e::wait;
+    }
+    if (inputs.virtual_display_up) {
+      // The physical displays come back on when the paused session's virtual display goes.
+      if (turned_off_while_held) {
+        return display_off_step_e::wait;
+      }
+      turned_off_while_held = true;
+      return display_off_step_e::turn_off;
+    }
+    return display_off_step_e::turn_off_and_finish;
+  }
 }  // namespace platf::macos_display_policy

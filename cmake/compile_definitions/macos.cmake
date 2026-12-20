@@ -119,6 +119,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/connection_path.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/connection_path.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display.mm"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/display_off.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/display_off.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/frame_pacer.h"

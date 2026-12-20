@@ -76,6 +76,8 @@ extern "C" {
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
 #include "mic_stream.h"
+#include "platform/macos/display_off.h"
+#include "platform/macos/display_policy.h"
 #include "platform/macos/virtual_display.h"
 #include "platform/macos/virtual_microphone.h"
 #include "usb_stream_tunnel.h"
@@ -3873,6 +3875,22 @@ namespace stream {
         // This prevents a deferred session_history_enabled=false reload from
         // disabling the writer before it records stream_ended/end_time_unix.
         config::maybe_apply_deferred();
+      }
+
+      // The capture no longer keeps the displays awake, but they would stay on until macOS's own
+      // display sleep timer runs out. A paused session counts: the game still running doesn't
+      // need the screen on. Read the setting after the deferred apply above, which a change made
+      // from the streamed desktop waits for.
+      if (platf::macos_display_policy::display_off_after_stream(
+            config::sunshine.display_off_on_client_disconnect,
+            last_rtsp_session,
+            session.client_disconnected.load(std::memory_order_acquire))) {
+        platf::display_off::after_client_disconnect([]() {
+          return platf::display_off::stream_activity_t {
+            .running = running_sessions.load(std::memory_order_acquire) != 0,
+            .launching = rtsp_stream::has_pending_launch_or_startup(),
+          };
+        });
       }
     }
 

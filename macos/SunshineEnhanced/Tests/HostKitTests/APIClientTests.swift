@@ -542,6 +542,7 @@ import Testing
     let defaults = ServiceConfig()
     #expect(defaults.virtualDisplayScale == 0)
     #expect(defaults.lidCloseEndsStreams == true)
+    #expect(defaults.displayOffOnClientDisconnect == false)
     #expect(defaults.hostAdaptivePacing == false)
     #expect(defaults.av1Mode == 0)
     #expect(defaults.vtCoder == "auto")
@@ -554,6 +555,7 @@ import Testing
       "vt_software": "Allowed",
       "minimum_fps_target": "30",
       "lid_close_ends_streams": "FALSE",
+      "display_off_on_client_disconnect": "enabled",
       "host_adaptive_pacing": "TRUE",
       "dd_virtual_display_scale": "-1",
     ])
@@ -562,6 +564,7 @@ import Testing
     #expect(parsed.vtSoftware == "allowed")
     #expect(parsed.minimumFpsTarget == 30)
     #expect(parsed.lidCloseEndsStreams == false)
+    #expect(parsed.displayOffOnClientDisconnect == true)
     #expect(parsed.hostAdaptivePacing == true)
     #expect(parsed.virtualDisplayScale == -1)
   }

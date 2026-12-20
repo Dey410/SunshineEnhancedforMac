@@ -180,6 +180,13 @@ namespace platf::macos_virtual_display {
   bool display_changes_settled();
 
   /**
+   * @brief Whether no virtual display is being removed, no display modes are being restored, and display changes have settled.
+   * @details Turning the displays off after a client disconnects waits for this: removing the virtual
+   *          display turns the physical displays back on and restores their modes, which would undo it.
+   */
+  bool display_restore_settled();
+
+  /**
    * @brief Turn back on displays left off: by a previous run, or by a stream that ended with the lid closed.
    * @details Schedules the work on the main event loop. Does nothing while a virtual display is up, as
    *          during a stream or a paused session: removing it turns the displays back on.
